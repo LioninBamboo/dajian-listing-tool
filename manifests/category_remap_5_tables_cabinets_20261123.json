@@ -1,0 +1,47 @@
+[
+  {
+    "sku": "W5368P460438",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  },
+  {
+    "sku": "W5368P497698",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  },
+  {
+    "sku": "N770P248135N",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  },
+  {
+    "sku": "W5368P551872",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  },
+  {
+    "sku": "W5057S00001",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "20487"
+      }
+    ]
+  }
+]

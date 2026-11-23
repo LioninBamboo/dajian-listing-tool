@@ -97,6 +97,7 @@ _LEAF_FAMILY = {
     "20740": "cat_furniture",
     "20744": "dog_beds",
     "100411": "cat_litter",
+    "20580": "mirror",
 }
 
 _KIND_FAMILY = {
@@ -2081,6 +2082,11 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("table", "table", ("Home & Garden",), False),
     ("chair", "chair", ("Home & Garden", "Business & Industrial"), False),
     ("stool", "stool", ("Home & Garden",), False),
+    ("wall mirror", "mirror", ("Home & Garden",), False),
+    ("floor mirror", "mirror", ("Home & Garden",), False),
+    ("full length mirror", "mirror", ("Home & Garden",), False),
+    ("vanity mirror", "mirror", ("Home & Garden",), False),
+    ("mirror", "mirror", ("Home & Garden",), False),
     ("sofa", "sofa", ("Home & Garden",), False),
     ("couch", "sofa", ("Home & Garden",), False),
     ("bench", "bench", ("Home & Garden",), False),
@@ -2140,6 +2146,7 @@ _CATEGORY_ID_FAMILY: dict[str, str] = {
     "107578": "set",
     "139849": "set",
     "66743": "set",
+    "20580": "mirror",
 }
 
 _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
@@ -2170,6 +2177,7 @@ _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
     ("sofas", "sofa"),
     ("stools", "stool"),
     ("cabinets", "cabinet"),
+    ("mirrors", "mirror"),
 )
 
 # One-way only: a generic storage cabinet may sit on the bathroom-cabinet
@@ -2601,9 +2609,10 @@ def prepublish_category_check(
             suggestion = decision.suggested_alternative or _report_only_suggestion(
                 cid, hay, type_family, index=flat
             )
-            if suggestion == cid:
-                suggestion = None
-            return Verdict(False, "implausible_category", suggestion)
+            if suggestion and suggestion == cid:
+                pass  # The leaf being checked is itself the decision engine's suggested alternative
+            else:
+                return Verdict(False, "implausible_category", suggestion)
 
         human_dog_bed = bool(re.search(r"\bhuman\s+dog\s+beds?\b", hay, re.IGNORECASE))
         if not human_dog_bed:

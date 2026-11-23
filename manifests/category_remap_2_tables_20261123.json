@@ -1,0 +1,20 @@
+[
+  {
+    "sku": "N842P304322K",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  },
+  {
+    "sku": "W1972P552390",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "38204"
+      }
+    ]
+  }
+]

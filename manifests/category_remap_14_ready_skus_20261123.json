@@ -1,0 +1,128 @@
+[
+  {
+    "sku": "N707S353945Y",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N707S353934Y",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N707S353945W",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N707S353934W",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N707S185531B",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N707S195395B",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "W1413S00246",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "W1413S00243",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N767P379702C",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "N767P379702B",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "115753"
+      }
+    ]
+  },
+  {
+    "sku": "W2887P239379",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "22656"
+      }
+    ]
+  },
+  {
+    "sku": "W1097P462002",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "54235"
+      }
+    ]
+  },
+  {
+    "sku": "W84091002",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "20518"
+      }
+    ]
+  },
+  {
+    "sku": "W84090996",
+    "ops": [
+      {
+        "op": "set_category",
+        "category_id": "20518"
+      }
+    ]
+  }
+]
