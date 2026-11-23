@@ -793,7 +793,7 @@ def parse_noun_count(text: str, noun: str) -> int | None:
     values: list[int] = []
 
     digit_pat = re.compile(
-        rf"(?<!\d)(?P<n>\d+)(?:[-\s]*|(?=[A-Za-z]))"
+        rf"(?<![\d.])(?P<n>\d+)(?:[-\s]*|(?=[A-Za-z]))"
         rf"(?:[A-Za-z][A-Za-z0-9-]*[-\s]+){{0,2}}"
         rf"(?P<noun>{term_alt})(?![A-Za-z-])",
         re.IGNORECASE,
@@ -947,7 +947,7 @@ def _count_claim_in_text(count: int, noun: str, text: str) -> bool:
         return False
 
     compact = re.compile(
-        rf"(?<!\d)(?P<n>{wanted})(?P<gap>\s*[-\s]*)(?:{terms})(?![a-z])",
+        rf"(?<![\d.])(?P<n>{wanted})(?P<gap>\s*[-\s]*)(?:{terms})(?![a-z])",
         re.IGNORECASE,
     )
     for match in compact.finditer(hay):
@@ -965,7 +965,7 @@ def _count_claim_in_text(count: int, noun: str, text: str) -> bool:
     # claim. Dimension units (``8-inch``, ``47 Inch``) and ``one of the``
     # / ``-sided`` are not counts.
     qualified = re.compile(
-        rf"(?<!\d)(?P<n>{wanted})(?P<gap>\s+(?:[a-z]+\s+){{1,2}})(?:{terms})(?![a-z])",
+        rf"(?<![\d.])(?P<n>{wanted})(?P<gap>\s+(?:[a-z]+\s+){{1,2}})(?:{terms})(?![a-z])",
         re.IGNORECASE,
     )
     for match in qualified.finditer(hay):

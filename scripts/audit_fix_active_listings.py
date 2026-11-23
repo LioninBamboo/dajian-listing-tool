@@ -1633,7 +1633,13 @@ def audit_single_product(
     # 3. Genuine Leather Hallucination
     opt_has_leather = bool(re.search(r'\bgenuine\s+leather\b', opt_text)) or any("leather" in str(x).lower() and "faux" not in str(x).lower() and "pu" not in str(x).lower() for x in aspects.get("Material", []))
     giga_has_leather = bool(re.search(r'\b(?:genuine|real)\s+leather\b', giga_text))
-    giga_is_faux = any(re.search(pat, giga_text) for pat in [r'\bpu\s+leather\b', r'\bfaux\s+leather\b', r'\bpu\b', r'\bpvc\b', r'\bsynthetic\s+leather\b'])
+    giga_is_faux = any(re.search(pat, giga_text) for pat in [
+        r'\bpu\s+leather\b',
+        r'\bfaux\s+leather\b',
+        r'\bpu\b(?!\s*(?:wheels?|casters?|rollers?|tires?|foam))',
+        r'\bpvc\b(?!\s*(?:wheels?|casters?|pipes?))',
+        r'\bsynthetic\s+leather\b',
+    ])
     if opt_has_leather and giga_is_faux and not giga_has_leather:
         issues.append({
             "type": "hallucinated_leather",
@@ -3880,7 +3886,33 @@ def fix_listing_on_ebay(
             continue
         if key == "__hallucinated_leather__":
             if "Material" in aspects:
-                aspects["Material"] = ["Faux Leather" if "leather" in str(m).lower() else m for m in aspects["Material"]]
+                new_materials = []
+                for m in aspects["Material"]:
+                    m_str = str(m)
+                    if "leather" in m_str.lower():
+                        parts = [p.strip() for p in m_str.split(",") if p.strip()]
+                        cleaned_parts = []
+                        for p in parts:
+                            if "leather" in p.lower() and not any(w in p.lower() for w in ["faux", "pu"]):
+                                cleaned_parts.append("Faux Leather")
+                            else:
+                                cleaned_parts.append(p)
+                        new_materials.append(", ".join(cleaned_parts))
+                    else:
+                        new_materials.append(m)
+                aspects["Material"] = new_materials
+                aspect_changed = True
+            if "Upholstery Material" in aspects:
+                new_u = []
+                for u in aspects["Upholstery Material"]:
+                    u_str = str(u)
+                    if "leather" in u_str.lower() and not any(w in u_str.lower() for w in ["faux", "pu"]):
+                        new_u.append("Faux Leather")
+                    elif u_str.lower() in ["black metal", "metal"]:
+                        new_u.append("Faux Leather")
+                    else:
+                        new_u.append(u)
+                aspects["Upholstery Material"] = new_u
                 aspect_changed = True
             new_title = re.sub(r'\b(?:genuine|real)\s+leather\b', 'Faux Leather', title, flags=re.IGNORECASE)
             if new_title != title:

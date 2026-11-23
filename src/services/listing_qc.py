@@ -182,6 +182,8 @@ _LOAD_CONTEXT_RE = _CAPACITY_WORDING_RE
 # Bare "weight" / "Maximum Weight" / "Max Weight" are not own-weight.
 _EXPLICIT_WEIGHT_LABEL_RE = re.compile(
     r"(?:item|product|package|shipping|net|gross|unit|assembled|overall(?:\s+product)?)\s+weight\b|"
+    r"(?:\[|【)?\s*(?:n\.?w\.?|g\.?w\.?)(?:/(?:n\.?w\.?|g\.?w\.?))?\s*(?:\]|】)?|"
+    r"\b(?:n\.?w\.?|g\.?w\.?)\b|"
     r"\bweighs?\b|"
     r"(?<![a-z])weight\s*:",
     re.I,
