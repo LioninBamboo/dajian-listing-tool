@@ -444,6 +444,10 @@ class EbayCategoryMatcher:
             ("nightstand", "bedside table", "dresser", "chest of drawers"),
         )
         has_workbench = has_any_phrase(title_lower, ("workbench", "work bench"))
+        display_head = first_product_noun(title_lower or product_text_lower)
+        has_table_head = bool(display_head and ("table" in display_head or display_head.endswith("table"))) or (
+            re.search(r"\b(?:dining|folding|kitchen|drop\s+leaf)\s+table\b", title_lower) is not None
+        )
         has_pantry_cabinet = (
             not (has_bunk_bed or has_bed_frame)
             and not has_wine_storage
@@ -451,6 +455,7 @@ class EbayCategoryMatcher:
             and not has_tool_storage_cabinet
             and not has_nightstand_or_dresser
             and not has_workbench
+            and not has_table_head
             and (
                 any(has_phrase(text_lower, kw) for kw in pantry_markers)
                 or (
@@ -459,7 +464,6 @@ class EbayCategoryMatcher:
                 )
             )
         )
-        display_head = first_product_noun(title_lower or product_text_lower)
         has_display_cabinet = display_head in {
             "display cabinet",
             "curio cabinet",

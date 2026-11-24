@@ -328,15 +328,13 @@ def _plain_blob(*parts: object) -> str:
                     for raw in raw_values:
                         rendered = _render_structured_weight(key, raw)
                         if rendered:
-                            chunks.append(f"{key}: {rendered}")
+                            chunks.append(f"{key}: {rendered};")
                         elif raw is not None and str(raw).strip():
-                            chunks.append(str(key))
-                            chunks.append(str(raw))
+                            chunks.append(f"{key}: {raw};")
                     continue
-                chunks.append(str(key))
-                for raw in raw_values:
-                    if raw is not None:
-                        chunks.append(str(raw))
+                vals_str = ", ".join(str(r) for r in raw_values if r is not None and str(r).strip())
+                if vals_str:
+                    chunks.append(f"{key}: {vals_str};")
         elif part:
             chunks.append(str(part))
     text = re.sub(r"<[^>]+>", " ", " ".join(chunks))
