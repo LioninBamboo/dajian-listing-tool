@@ -1516,12 +1516,17 @@ class InventorySyncService:
         🎯 广告决策: 目标价带广告低于 10% 时标记 pause_ad.
         真正关广告仅 opt-in; 未关广告时按带广告地板抬价.
         """
+        listing_id = self._lookup_listing_id(sku)
         # ── 守门员: 死线 + 广告自适应 (统一逻辑见 src/services/repricing_guard.py) ──
         try:
-            from src.services.repricing_guard import PriceWriteResult, precheck_price
+            from src.services.repricing_guard import (
+                PriceWriteResult,
+                precheck_price,
+                reprice_write_channel,
+            )
             decision = precheck_price(
                 sku=sku, new_price=new_price,
-                db_path=self.db_path, allow_ad_disable=True,
+                db_path=self.db_path, listing_id=listing_id, allow_ad_disable=True,
             )
             ok = decision.ok if hasattr(decision, "ok") else decision[0]
             if not ok:
@@ -1536,6 +1541,11 @@ class InventorySyncService:
                 f"🚫 [PRICE GUARD] {sku}: 守门员异常, 拒绝改价 (fail-closed): {guard_exc}"
             )
             return False
+
+        if reprice_write_channel(listing_id) == "trading":
+            return self._update_price_via_trading(
+                sku, new_price, known_listing_id=listing_id
+            )
 
         import requests
         from src.services.ebay_auth import EbayOAuthService
@@ -1563,14 +1573,25 @@ class InventorySyncService:
         offer = offers[0]
         offer_id = offer['offerId']
         pinned_category = pin_offer_category_fields(offer)
-        
-        # 更新价格
-        offer['pricingSummary']['price']['value'] = str(round(new_price, 2))
+
+        # 更新价格 (migrated/legacy offers may arrive with pricingSummary={})
+        pricing_summary = offer.get('pricingSummary')
+        if not isinstance(pricing_summary, dict):
+            pricing_summary = {}
+            offer['pricingSummary'] = pricing_summary
+        price_obj = pricing_summary.get('price')
+        had_offer_price = isinstance(price_obj, dict) and price_obj.get('value') is not None
+        if not isinstance(price_obj, dict):
+            price_obj = {'currency': 'USD'}
+            pricing_summary['price'] = price_obj
+        elif not price_obj.get('currency'):
+            price_obj['currency'] = 'USD'
+        price_obj['value'] = str(round(new_price, 2))
         apply_pinned_offer_category(offer, pinned_category)
-        
+
         url = f"https://api.ebay.com/sell/inventory/v1/offer/{offer_id}"
         resp = requests.put(url, headers=headers, json=offer, timeout=30, verify=False)
-        
+
         if resp.status_code in [200, 204]:
             self.logger.info(f"Updated {sku} price to ${new_price:.2f}")
             return PriceWriteResult(new_price)
@@ -1605,12 +1626,84 @@ class InventorySyncService:
                 except Exception as e:
                     self.logger.error(f"❌ {sku}: promotion-aware 更新异常: {e}")
                     return False
+            elif not had_offer_price:
+                self.logger.warning(
+                    f"{sku}: migrated offer PUT failed ({resp.status_code}); "
+                    f"falling back to Trading ReviseFixedPriceItem"
+                )
+                return self._update_price_via_trading(
+                    sku, new_price, known_listing_id=listing_id
+                )
             else:
                 self.logger.error(f"Failed to update {sku} price: {resp.status_code} - {err_msg[:150]}")
             return False
 
+    def _update_price_via_trading(
+        self,
+        sku: str,
+        new_price: float,
+        known_listing_id: Optional[str] = None,
+    ):
+        """Update a Trading/Motors listing price via ReviseFixedPriceItem."""
+        from src.services.repricing_guard import PriceWriteResult
+
+        listing_id = str(known_listing_id or "").strip() or self._lookup_listing_id(sku)
+        if not listing_id:
+            self.logger.error(f"  {sku}: Trading 改价缺少 listing_id，拒绝写入")
+            return False
+        try:
+            trading, site_id = self._trading_client()
+            xml_body = (
+                f"<Item>"
+                f"<ItemID>{xml_escape(str(listing_id))}</ItemID>"
+                f"<StartPrice>{float(new_price):.2f}</StartPrice>"
+                f"</Item>"
+            )
+            response = trading.call("ReviseFixedPriceItem", xml_body, site_id=site_id)
+        except Exception as exc:
+            self.logger.error(f"  {sku}: Trading ReviseFixedPriceItem 异常: {exc}")
+            return False
+        if trading_ack_ok(response):
+            self.logger.info(
+                f"Updated {sku} price via Trading ReviseFixedPriceItem to ${float(new_price):.2f}"
+            )
+            return PriceWriteResult(float(new_price))
+        self.logger.error(
+            f"Failed to update {sku} price via Trading API: {str(response or '')[:200]}"
+        )
+        return False
+
+    def _get_trading_price(
+        self,
+        sku: str,
+        known_listing_id: Optional[str] = None,
+    ) -> Optional[float]:
+        """Read current live price for a Trading/Motors listing via GetItem."""
+        from src.services.motors_trading import parse_trading_item_price
+
+        listing_id = str(known_listing_id or "").strip() or self._lookup_listing_id(sku)
+        if not listing_id:
+            return None
+        try:
+            trading, site_id = self._trading_client()
+            response = trading.call(
+                "GetItem",
+                f"<ItemID>{xml_escape(str(listing_id))}</ItemID>",
+                site_id=site_id,
+            )
+        except Exception as exc:
+            self.logger.warning(f"  {sku}: Trading GetItem 读取现价失败: {exc}")
+            return None
+        return parse_trading_item_price(response)
+
     def get_live_offer_price(self, sku: str) -> Optional[float]:
         """读取当前 eBay offer 的实时售价。"""
+        from src.services.repricing_guard import reprice_write_channel
+
+        listing_id = self._lookup_listing_id(sku)
+        if reprice_write_channel(listing_id) == "trading":
+            return self._get_trading_price(sku, known_listing_id=listing_id)
+
         import requests
         from src.services.ebay_auth import EbayOAuthService
 
@@ -1632,7 +1725,9 @@ class InventorySyncService:
             return None
 
         price_value = offers[0].get('pricingSummary', {}).get('price', {}).get('value')
-        return float(price_value) if price_value is not None else None
+        if price_value is not None:
+            return float(price_value)
+        return self._get_trading_price(sku, known_listing_id=listing_id)
 
     def verify_ebay_price(self, sku: str, expected_price: float, tolerance: float = 0.05) -> Tuple[bool, Optional[float]]:
         """确认 eBay live offer 价格已经反映最新改价。"""

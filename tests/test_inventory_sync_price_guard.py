@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import types
 from pathlib import Path
 
 import pytest
@@ -890,3 +891,113 @@ def test_skip_does_not_log_credentials(tmp_path, caplog):
     assert "bearer" not in blob
     assert "token" not in blob
     assert "secret" not in blob
+
+
+def test_trading_channel_price_write_and_readback_in_sync_service(tmp_path, monkeypatch):
+    sku = "W3611P453319"
+    db = _make_db(
+        tmp_path,
+        [(sku, "188843785469", {"base_cost": 185.0, "selling_price": 351.39}, 351.39)],
+    )
+    service = InventorySyncService(db_path=str(db))
+    service.logger = logging.getLogger("test_inventory_sync_trading_price")
+
+    calls = []
+
+    class FakeTradingClient:
+        def call(self, call_name, xml_body, site_id=None):
+            calls.append((call_name, xml_body, site_id))
+            if call_name == "ReviseFixedPriceItem":
+                return "<ReviseFixedPriceItemResponse><Ack>Success</Ack></ReviseFixedPriceItemResponse>"
+            if call_name == "GetItem":
+                return "<GetItemResponse><Ack>Success</Ack><Item><SellingStatus><CurrentPrice>413.68</CurrentPrice></SellingStatus></Item></GetItemResponse>"
+            raise AssertionError(f"unexpected call {call_name}")
+
+    monkeypatch.setattr(service, "_trading_client", lambda: (FakeTradingClient(), "100"))
+    monkeypatch.setattr("src.services.repricing_guard.reprice_write_channel", lambda *_a, **_kw: "trading")
+    monkeypatch.setattr(
+        "src.services.repricing_guard.precheck_price",
+        lambda **_kw: types.SimpleNamespace(ok=True, adjusted_price=413.68),
+    )
+
+    res = service.update_ebay_price(sku, 413.68)
+    assert res
+    assert getattr(res, "written_price", None) == pytest.approx(413.68)
+    verified, live_price = service.verify_ebay_price(sku, 413.68)
+    assert verified is True
+    assert live_price == pytest.approx(413.68)
+    assert calls[0][0] == "ReviseFixedPriceItem"
+    assert "<StartPrice>413.68</StartPrice>" in calls[0][1]
+    assert calls[0][2] == "100"
+    assert calls[1][0] == "GetItem"
+
+
+def test_migrated_offer_empty_pricing_summary_falls_back_to_trading(tmp_path, monkeypatch):
+    sku = "W465P241323"
+    db = _make_db(
+        tmp_path,
+        [(sku, "318851287099", {"base_cost": 108.14, "selling_price": 162.86}, 162.86)],
+    )
+    service = InventorySyncService(db_path=str(db))
+    service.logger = logging.getLogger("test_migrated_offer_empty_pricing_summary")
+
+    class FakeResp:
+        def __init__(self, status_code, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    put_payloads = []
+    trading_calls = []
+
+    def fake_get(url, headers=None, timeout=30, verify=False):
+        return FakeResp(
+            200,
+            {
+                "offers": [
+                    {
+                        "offerId": "262208267011",
+                        "sku": sku,
+                        "pricingSummary": {},
+                        "listing": {"listingId": "318851287099"},
+                    }
+                ]
+            },
+        )
+
+    def fake_put(url, headers=None, json=None, timeout=30, verify=False):
+        put_payloads.append(json)
+        return FakeResp(400, {"errors": [{"message": "Missing listingPolicies"}]})
+
+    class FakeTradingClient:
+        def call(self, call_name, xml_body, site_id=None):
+            trading_calls.append((call_name, xml_body, site_id))
+            if call_name == "ReviseFixedPriceItem":
+                return "<ReviseFixedPriceItemResponse><Ack>Success</Ack></ReviseFixedPriceItemResponse>"
+            if call_name == "GetItem":
+                return "<GetItemResponse><Ack>Success</Ack><Item><SellingStatus><CurrentPrice>179.29</CurrentPrice></SellingStatus></Item></GetItemResponse>"
+            raise AssertionError(f"unexpected call {call_name}")
+
+    monkeypatch.setattr("requests.get", fake_get)
+    monkeypatch.setattr("requests.put", fake_put)
+    monkeypatch.setattr(service, "_trading_client", lambda: (FakeTradingClient(), "0"))
+    monkeypatch.setattr("src.services.repricing_guard.reprice_write_channel", lambda *_a, **_kw: "inventory")
+    monkeypatch.setattr(
+        "src.services.repricing_guard.precheck_price",
+        lambda **_kw: types.SimpleNamespace(ok=True, adjusted_price=179.29),
+    )
+    monkeypatch.setattr(
+        "src.services.ebay_auth.EbayOAuthService",
+        lambda *_a, **_kw: types.SimpleNamespace(get_valid_token=lambda: "tok"),
+    )
+
+    res = service.update_ebay_price(sku, 179.29)
+    assert res
+    assert getattr(res, "written_price", None) == pytest.approx(179.29)
+    assert put_payloads[0]["pricingSummary"]["price"] == {"currency": "USD", "value": "179.29"}
+    verified, live_price = service.verify_ebay_price(sku, 179.29)
+    assert verified is True
+    assert live_price == pytest.approx(179.29)
+    assert [c[0] for c in trading_calls] == ["ReviseFixedPriceItem", "GetItem"]
