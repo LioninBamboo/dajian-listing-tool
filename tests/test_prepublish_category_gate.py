@@ -863,3 +863,14 @@ def test_edge_retired_suggestion_is_not_20487():
     )
     assert verdict.reason == "retired_category"
     assert str(verdict.suggestion or "") != "20487"
+
+
+def test_fireplace_screen_passes_on_fireplace_leaf_38221():
+    verdict = _check(
+        "Gold Two-Panel Freestanding Fireplace Screen, 50\" W x 35\" H Iron Mesh Fire Spark Barrier",
+        "38221",
+        "Fireplace Screens & Doors",
+        sku="N775P528961G",
+    )
+    assert verdict.ok is True
+    assert verdict.reason == ""

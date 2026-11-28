@@ -98,6 +98,7 @@ _LEAF_FAMILY = {
     "20744": "dog_beds",
     "100411": "cat_litter",
     "20580": "mirror",
+    "38221": "fireplace",
 }
 
 _KIND_FAMILY = {
@@ -2087,6 +2088,8 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("full length mirror", "mirror", ("Home & Garden",), False),
     ("vanity mirror", "mirror", ("Home & Garden",), False),
     ("mirror", "mirror", ("Home & Garden",), False),
+    ("fireplace screen", "fireplace", ("Home & Garden",), False),
+    ("fire screen", "fireplace", ("Home & Garden",), False),
     ("sofa", "sofa", ("Home & Garden",), False),
     ("couch", "sofa", ("Home & Garden",), False),
     ("bench", "bench", ("Home & Garden",), False),
@@ -2147,6 +2150,7 @@ _CATEGORY_ID_FAMILY: dict[str, str] = {
     "139849": "set",
     "66743": "set",
     "20580": "mirror",
+    "38221": "fireplace",
 }
 
 _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
@@ -2178,6 +2182,7 @@ _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
     ("stools", "stool"),
     ("cabinets", "cabinet"),
     ("mirrors", "mirror"),
+    ("fireplace screens and doors", "fireplace"),
 )
 
 # One-way only: a generic storage cabinet may sit on the bathroom-cabinet
