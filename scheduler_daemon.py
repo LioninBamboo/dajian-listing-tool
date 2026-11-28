@@ -266,6 +266,24 @@ def _cro_promote_scheduler_enabled() -> bool:
         return False
 
 
+def _ops_daily_time() -> str:
+    """Resolve HH:MM for ops_daily (allows staggering sub-stores ahead of 09:30)."""
+    try:
+        return str(get_store_profile().resolved_ops_daily_time)
+    except Exception:
+        return "09:30"
+
+
+def _worker_creation_flags() -> int:
+    """Hide console windows and run child workers at BelowNormal CPU priority on Win32."""
+    if sys.platform != 'win32':
+        return 0
+    return (
+        getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+        | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+    )
+
+
 # Health status ``skipped`` on these jobs still counts as done for the day.
 _GATE_SKIP_DONE_TODAY = frozenset({
     'cro_promote',
@@ -1407,7 +1425,7 @@ def run_task(
                 stderr=subprocess.STDOUT,
                 cwd=str(PROJECT_ROOT),
                 env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0,
+                creationflags=_worker_creation_flags(),
             )
 
         # The actual worker atomically owns the lock before it executes target
@@ -2918,9 +2936,10 @@ def _setup_schedule_ops():
     GrovePop's allowlist is the two ops jobs, so Thursday 09:35 --apply reprice
     never enters the table.
     """
+    ops_time = _ops_daily_time()
     _register_ops_job(
         'ops_daily',
-        lambda: schedule.every().day.at("09:30").do(task_ops_daily).tag('daily', 'ops'),
+        lambda: schedule.every().day.at(ops_time).do(task_ops_daily).tag('daily', 'ops'),
     )
     _register_ops_job(
         'order_recheck',
@@ -3040,7 +3059,7 @@ def _setup_schedule_ops():
     logger.info(f"  店铺: {brand} | mutex={mutex}")
     logger.info(f"  allowlist: {sorted(allow)}")
     if _job_is_allowed('ops_daily'):
-        logger.info("  09:30  库存运营包 (daily_tasks.py --ops-only)")
+        logger.info(f"  {_ops_daily_time()}  库存运营包 (daily_tasks.py --ops-only)")
     if _job_is_allowed('order_recheck'):
         logger.info("  每 6h  出单源复核 (order_source_recheck --hours-back 48 --email)")
 
@@ -3209,7 +3228,7 @@ def cleanup_stale_processes():
             result = subprocess.run(
                 ['taskkill', '/F', '/FI', f'WINDOWTITLE eq {title}*'],
                 capture_output=True, text=True, timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0,
+                creationflags=_worker_creation_flags(),
             )
             if 'SUCCESS' in result.stdout.upper():
                 killed += 1
@@ -3318,7 +3337,13 @@ def recover_missed_tasks(log_when_clean=True):
                 continue
 
             last_run = _get_task_health(task_name).get('at', '')
-            if last_run and not resume_inventory:
+            retrigger_skipped_audit = bool(
+                last_run
+                and task_name in {'source_aspect_autofix', 'semantic_rewrite', 'missing_video_autofix'}
+                and str(_get_task_health(task_name).get('status', '')).lower() == 'skipped'
+                and _newer_qualifying_audit_since(last_run, now=now)
+            )
+            if last_run and not resume_inventory and not retrigger_skipped_audit:
                 try:
                     last_dt = datetime.fromisoformat(last_run)
                 except (ValueError, TypeError):
@@ -3328,6 +3353,11 @@ def recover_missed_tasks(log_when_clean=True):
                 logger.info(
                     f"  ⚠️ 发现遗漏任务: {config['label']} "
                     f"(上次运行: {last_run}, 今日计划: {scheduled_time})"
+                )
+            elif retrigger_skipped_audit:
+                logger.info(
+                    f"  ⚠️ 审计完成触发补跑: {config['label']} "
+                    f"(此前跳过: {last_run}, 今日已有新审计)"
                 )
             elif resume_inventory:
                 logger.info(
@@ -3360,7 +3390,7 @@ def _get_critical_recovery_tasks():
         tasks = [
             {
                 'name': 'ops_daily',
-                'scheduled_time': '09:30',
+                'scheduled_time': _ops_daily_time(),
                 'recovery_grace_minutes': 20,
                 'func': task_ops_daily,
                 'label': '子店库存运营包',
@@ -3667,6 +3697,7 @@ def _get_critical_recovery_tasks():
                 'func': task_semantic_rewrite,
                 'label': '语义改写闭环',
                 'priority': 145,  # listing_audit(140) 之后
+                'depends_on_success': 'listing_audit',
             },
             {
                 'name': 'missing_video_autofix',

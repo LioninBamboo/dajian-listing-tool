@@ -204,3 +204,34 @@ def test_ops_ads_recovery_excludes_enroll_and_restore_without_allowlist(monkeypa
     assert "smart_reprice" not in names
     assert "daily_tasks" not in names
     assert "cro_promote" not in names
+
+
+def test_ops_profile_respects_custom_ops_daily_time_for_staggering(monkeypatch):
+    from src.utils import store_profile as sp
+    from src.utils.store_profile import StoreProfile
+
+    profile = StoreProfile(
+        scheduler_profile="ops",
+        brand_name="AquaRides",
+        scheduler_ops_daily_time="08:30",
+    )
+    monkeypatch.setattr(sp, "get_store_profile", lambda: profile)
+
+    mod = _load_scheduler()
+    mod.setup_schedule()
+
+    ops_jobs = [j for j in schedule.get_jobs() if frozenset({"daily", "ops"}) == frozenset(j.tags)]
+    assert len(ops_jobs) == 1
+    assert ops_jobs[0].at_time.strftime("%H:%M") == "08:30"
+    recovery_tasks = mod._get_critical_recovery_tasks()
+    assert recovery_tasks[0]["scheduled_time"] == "08:30"
+
+
+def test_worker_creation_flags_include_below_normal_on_win32(monkeypatch):
+    mod = _load_scheduler()
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+    monkeypatch.setattr(mod.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(mod.subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000, raising=False)
+
+    flags = mod._worker_creation_flags()
+    assert flags == (0x08000000 | 0x00004000)

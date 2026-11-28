@@ -157,6 +157,10 @@ class StoreProfile:
     # Explicit ops allowlist. Empty on an ops profile => {ops_daily, order_recheck}.
     # The main full/daily profile ignores this field (unrestricted).
     scheduler_allowed_jobs: tuple = ()
+    # Daily time (HH:MM) for ops_daily on sub-stores. Defaults to "09:30" so
+    # tests/unconfigured ops instances keep the historical slot; staggers
+    # sub-stores ahead of Main's 09:30 daily_tasks when set in local yaml.
+    scheduler_ops_daily_time: str = "09:30"
 
     @property
     def brand_name_lower(self) -> str:
@@ -294,6 +298,14 @@ class StoreProfile:
             return True
         return str(job_name or "").strip() in allow
 
+    @property
+    def resolved_ops_daily_time(self) -> str:
+        """Validated HH:MM schedule time for ops_daily; falls back to 09:30."""
+        raw = str(self.scheduler_ops_daily_time or "").strip()
+        if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", raw):
+            return raw
+        return "09:30"
+
     def resolved_scheduler_mutex_name(self) -> str:
         """Kernel mutex name for scheduler_daemon (one per store instance)."""
         explicit = str(self.scheduler_mutex_name or "").strip()
@@ -364,6 +376,7 @@ _SECTION_FIELD_MAP = {
         "scheduler_enable_cro_promote",
         "scheduler_enable_cro_relist",
         "scheduler_allowed_jobs",
+        "scheduler_ops_daily_time",
     },
 }
 
