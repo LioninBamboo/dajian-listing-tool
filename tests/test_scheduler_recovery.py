@@ -62,6 +62,7 @@ def _restore_schedule_module_after_file():
 def force_full_scheduler_profile(monkeypatch):
     """Recovery tests assert the full profile table; force non-ops on host ops stores."""
     monkeypatch.setattr(scheduler_daemon, '_is_ops_scheduler', lambda: False)
+    monkeypatch.setattr(scheduler_daemon, '_resolved_allowed_jobs', lambda: None)
 
 
 class FixedNoonDateTime(datetime):
@@ -2322,3 +2323,47 @@ def test_semantic_rewrite_task_uses_daily_limit_and_apply_flags(monkeypatch):
     assert '--apply' in cmd
     assert '--email' in cmd
     assert kwargs.get('timeout_sec') == 7200
+
+
+def test_recover_missed_tasks_retriggers_skipped_autofix_after_newer_audit(tmp_path, monkeypatch):
+    health_path = tmp_path / '_scheduler_health.json'
+    health_path.write_text(
+        json.dumps(
+            {
+                'tasks': {
+                    'daily_tasks': {'status': 'success', 'at': '2026-05-11T12:40:00'},
+                    'listing_audit': {'status': 'success', 'at': '2026-05-11T13:40:00'},
+                    'source_aspect_autofix': {'status': 'skipped', 'at': '2026-05-11T13:04:51'},
+                    'semantic_rewrite': {'status': 'skipped', 'at': '2026-05-11T13:04:37'},
+                    'missing_video_autofix': {'status': 'skipped', 'at': '2026-05-11T13:04:51'},
+                }
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    class FixedAfternoon(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 5, 11, 13, 45, 0)
+
+    calls = []
+
+    def _record(name):
+        def runner():
+            calls.append(name)
+            return True, f'ok {name}'
+        return runner
+
+    monkeypatch.setattr(scheduler_daemon, 'HEALTH_FILE', health_path)
+    monkeypatch.setattr(scheduler_daemon, 'datetime', FixedAfternoon)
+    monkeypatch.setattr(scheduler_daemon, '_newer_qualifying_audit_since', lambda since, now=None: True)
+    monkeypatch.setattr(scheduler_daemon, '_task_in_progress_or_recovered_today', lambda *a, **k: False)
+    monkeypatch.setattr(scheduler_daemon, '_task_succeeded_today', lambda name, now=None: name not in {'source_aspect_autofix', 'semantic_rewrite', 'missing_video_autofix'})
+    monkeypatch.setattr(scheduler_daemon, 'task_source_aspect_autofix', _record('source_aspect_autofix'))
+    monkeypatch.setattr(scheduler_daemon, 'task_semantic_rewrite', _record('semantic_rewrite'))
+    monkeypatch.setattr(scheduler_daemon, 'task_missing_video_autofix', _record('missing_video_autofix'))
+
+    scheduler_daemon.recover_missed_tasks(log_when_clean=False)
+
+    assert calls == ['source_aspect_autofix', 'semantic_rewrite', 'missing_video_autofix']
