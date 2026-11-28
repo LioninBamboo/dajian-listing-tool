@@ -500,11 +500,15 @@ class SalesHealthChecker:
     def _fetch_performance(self):
         """获取 eBay 流量和销售数据"""
         try:
-            from src.services.ebay_performance import EbayPerformanceService
+            from src.services.ebay_performance import (
+                EbayPerformanceService,
+                load_published_listing_ids,
+            )
             perf = EbayPerformanceService()
 
             log.info("获取流量数据 (30天)...")
-            traffic = perf.fetch_traffic_data(days=30)
+            published_lids = load_published_listing_ids()
+            traffic = perf.fetch_traffic_data(days=30, listing_ids=published_lids or None)
             self.traffic_meta = getattr(perf, 'last_traffic_fetch_meta', {}) or {}
             log.info(f"  流量数据: {len(traffic)} listings")
 

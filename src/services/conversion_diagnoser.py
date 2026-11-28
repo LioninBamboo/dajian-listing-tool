@@ -365,7 +365,13 @@ def diagnose_batch(products: List[Dict[str, Any]],
     out = []
     for p in products:
         cat = p.get('categoryId', '?')
-        median = float((market_data.get(cat) or {}).get('median', 0) or 0)
+        cat_mkt = market_data.get(cat) or market_data.get(str(cat)) or {}
+        median = float(
+            cat_mkt.get('median')
+            or cat_mkt.get('median_price')
+            or cat_mkt.get('avg_price')
+            or 0
+        )
         thr = thresholds_by_category.get(cat) or thresholds_by_category.get(str(cat)) or None
         out.append(diagnose_sku(p, market_median=median, thresholds=thr))
     return out

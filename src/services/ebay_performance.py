@@ -12,12 +12,15 @@ eBay 性能数据服务
 import os
 import sys
 import json
+import time
+import sqlite3
 import logging
 import warnings
 import requests
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from collections import defaultdict
+from typing import Iterable, Optional
 
 PROJECT_ROOT = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -71,26 +74,66 @@ class EbayPerformanceService:
         dt = dt.astimezone(timezone.utc).replace(microsecond=0)
         return dt.strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
+    @staticmethod
+    def _zero_traffic_entry() -> dict:
+        return {
+            'impressions': 0,
+            'views': 0,
+            'ctr': 0.0,
+            'conversion_rate': 0.0,
+            'transactions': 0,
+        }
+
+    @staticmethod
+    def _parse_traffic_records(data: dict) -> dict[str, dict]:
+        """Parse Analytics traffic_report records using response header metric keys."""
+        header_metrics = data.get('header', {}).get('metrics', [])
+        metric_keys = [m.get('key', '') for m in header_metrics]
+        parsed: dict[str, dict] = {}
+        for rec in data.get('records', []) or []:
+            dims = rec.get('dimensionValues', [])
+            vals = rec.get('metricValues', [])
+            listing_id = str(dims[0].get('value', '') or '').strip() if dims else ''
+            if not listing_id:
+                continue
+
+            entry = {}
+            for i, mv in enumerate(vals):
+                key = metric_keys[i] if i < len(metric_keys) else f'metric_{i}'
+                val = mv.get('value', 0) if mv.get('applicable', False) else 0
+                entry[key] = val
+
+            parsed[listing_id] = {
+                'impressions': int(float(entry.get('LISTING_IMPRESSION_TOTAL', 0) or 0)),
+                'views': int(float(entry.get('LISTING_VIEWS_TOTAL', 0) or 0)),
+                'ctr': float(entry.get('CLICK_THROUGH_RATE', 0) or 0),
+                'conversion_rate': float(entry.get('SALES_CONVERSION_RATE', 0) or 0),
+                'transactions': int(float(entry.get('TRANSACTION', 0) or 0)),
+            }
+        return parsed
+
     # ─── Analytics API (Traffic) ───
-    
-    def fetch_traffic_data(self, days=30):
+
+    def fetch_traffic_data(self, days=30, listing_ids: Optional[Iterable[str]] = None):
         """
         从 eBay Analytics API 获取 listing 的流量数据
-        
-        注意: Analytics API 可能只返回部分 listing 数据。
-        未返回的 listing 不能直接视为“零流量”，调用方需要结合
-        last_traffic_fetch_meta 判断是否为覆盖不足。
-        
+
+        当传入 listing_ids 时按批次过滤拉取全量（避免无过滤 Top-200 截断）；
+        未传入 listing_ids 时保持原有单次 Top-200 查询以兼容旧调用。
+
         Returns:
             dict: {listing_id: {impressions, views, ctr, conversion_rate, transactions}}
         """
+        if listing_ids is not None:
+            return self.fetch_traffic_for_listings(listing_ids, days=days)
+
         now_utc = datetime.now(timezone.utc).replace(microsecond=0)
         start_utc = (now_utc - timedelta(days=days)).replace(hour=0, minute=0, second=0)
         end_date = self._format_ebay_utc_timestamp(now_utc)
         start_date = self._format_ebay_utc_timestamp(start_utc)
 
         url = f"{self.base}/sell/analytics/v1/traffic_report"
-        
+
         all_records = {}
         limit = 200
         self.last_traffic_fetch_meta = {
@@ -109,15 +152,15 @@ class EbayPerformanceService:
             'limit': str(limit),
             'offset': '0',
         }
-        
+
         try:
             logger.info("Fetching Analytics traffic data for UTC range %s -> %s", start_date, end_date)
-            r = requests.get(url, headers=self._headers(), params=params, 
+            r = requests.get(url, headers=self._headers(), params=params,
                             timeout=60, verify=False)
             if r.status_code != 200:
                 logger.error(f"Analytics API error {r.status_code}: {r.text[:300]}")
                 return all_records
-            
+
             data = r.json()
             records = data.get('records', [])
             self.last_traffic_fetch_meta = {
@@ -126,40 +169,129 @@ class EbayPerformanceService:
                 'limit': limit,
                 'is_truncated': len(records) >= limit,
             }
-            
-            # Parse metric order from header
-            header_metrics = data.get('header', {}).get('metrics', [])
-            metric_keys = [m.get('key', '') for m in header_metrics]
-            
-            for rec in records:
-                dims = rec.get('dimensionValues', [])
-                vals = rec.get('metricValues', [])
-                listing_id = dims[0].get('value', '') if dims else ''
-                if not listing_id:
-                    continue
-                
-                entry = {}
-                for i, mv in enumerate(vals):
-                    key = metric_keys[i] if i < len(metric_keys) else f'metric_{i}'
-                    val = mv.get('value', 0) if mv.get('applicable', False) else 0
-                    entry[key] = val
-                
-                all_records[listing_id] = {
-                    'impressions': int(entry.get('LISTING_IMPRESSION_TOTAL', 0)),
-                    'views': int(entry.get('LISTING_VIEWS_TOTAL', 0)),
-                    'ctr': float(entry.get('CLICK_THROUGH_RATE', 0)),
-                    'conversion_rate': float(entry.get('SALES_CONVERSION_RATE', 0)),
-                    'transactions': int(entry.get('TRANSACTION', 0)),
-                }
-            
+
+            all_records.update(self._parse_traffic_records(data))
             logger.info(f"Fetched traffic data: {len(records)} records (API max 200)")
-            
+
         except Exception as e:
             logger.error(f"Analytics API exception: {e}")
-        
+
         logger.info(f"Total traffic records: {len(all_records)}")
         return all_records
-    
+
+    def fetch_traffic_for_listings(
+        self,
+        listing_ids: Iterable[str],
+        days: int = 30,
+        batch_size: int = 150,
+        request_interval_sec: float = 1.2,
+        max_retries_429: int = 3,
+    ) -> dict[str, dict]:
+        """Batch-query Analytics traffic_report by listing_ids to bypass top-200 truncation."""
+        unique_ids = list(dict.fromkeys(
+            str(lid).strip() for lid in listing_ids if str(lid or '').strip()
+        ))
+        limit = 200
+        safe_batch = max(1, min(int(batch_size), limit))
+        if not unique_ids:
+            self.last_traffic_fetch_meta = {
+                'api_ok': True,
+                'record_count': 0,
+                'requested_count': 0,
+                'limit': limit,
+                'mode': 'listing_ids_batch',
+                'error_chunks': 0,
+                'is_truncated': False,
+            }
+            return {}
+
+        now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+        start_utc = (now_utc - timedelta(days=days)).replace(hour=0, minute=0, second=0)
+        end_date = self._format_ebay_utc_timestamp(now_utc)
+        start_date = self._format_ebay_utc_timestamp(start_utc)
+        url = f"{self.base}/sell/analytics/v1/traffic_report"
+
+        all_records: dict[str, dict] = {}
+        ok_chunks = 0
+        error_chunks = 0
+        hit_limit = False
+        total_chunks = (len(unique_ids) + safe_batch - 1) // safe_batch
+
+        for idx, i in enumerate(range(0, len(unique_ids), safe_batch)):
+            if idx > 0 and request_interval_sec > 0:
+                time.sleep(request_interval_sec)
+            chunk = unique_ids[i:i + safe_batch]
+            params = {
+                'dimension': 'LISTING',
+                'filter': f"date_range:[{start_date}..{end_date}],listing_ids:{{{ '|'.join(chunk) }}}",
+                'metric': ','.join(self.METRICS),
+                'sort': '-LISTING_IMPRESSION_TOTAL',
+                'limit': str(limit),
+                'offset': '0',
+            }
+            r = None
+            for attempt in range(max_retries_429 + 1):
+                try:
+                    r = requests.get(url, headers=self._headers(), params=params, timeout=60, verify=False)
+                except Exception as exc:
+                    r = None
+                    if attempt < max_retries_429:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    logger.error("Analytics batch exception (chunk %d/%d): %s", idx + 1, total_chunks, exc)
+                    break
+
+                if r.status_code == 429 and attempt < max_retries_429:
+                    retry_after = 0.0
+                    try:
+                        retry_after = float((getattr(r, 'headers', None) or {}).get('Retry-After') or 0)
+                    except (TypeError, ValueError):
+                        retry_after = 0.0
+                    delay = max(retry_after, 2.0 * (2 ** attempt))
+                    logger.warning("Analytics 429 on chunk %d/%d, retrying in %.1fs", idx + 1, total_chunks, delay)
+                    time.sleep(delay)
+                    continue
+                break
+
+            if r is None or r.status_code != 200:
+                error_chunks += 1
+                if r is not None:
+                    logger.error(
+                        "Analytics batch error %s (chunk %d/%d): %s",
+                        r.status_code, idx + 1, total_chunks, r.text[:300],
+                    )
+                    if r.status_code == 429:
+                        logger.warning("Analytics rate-limited; stopping batch loop early to avoid quota burn")
+                        error_chunks += (total_chunks - (idx + 1))
+                        break
+                continue
+
+            data = r.json()
+            raw_records = data.get('records', []) or []
+            if len(raw_records) >= limit:
+                hit_limit = True
+            parsed = self._parse_traffic_records(data)
+            all_records.update(parsed)
+            if len(raw_records) < limit:
+                for lid in chunk:
+                    if lid not in all_records:
+                        all_records[lid] = self._zero_traffic_entry()
+            ok_chunks += 1
+
+        self.last_traffic_fetch_meta = {
+            'api_ok': ok_chunks > 0,
+            'record_count': len(all_records),
+            'requested_count': len(unique_ids),
+            'limit': limit,
+            'mode': 'listing_ids_batch',
+            'error_chunks': error_chunks,
+            'is_truncated': bool(error_chunks > 0 or hit_limit),
+        }
+        logger.info(
+            "Batch traffic fetched: %d/%d listings (errors=%d, truncated=%s)",
+            len(all_records), len(unique_ids), error_chunks, self.last_traffic_fetch_meta['is_truncated'],
+        )
+        return all_records
 
     def fetch_traffic_for_listing(self, listing_id: str, days: int = 90):
         """Per-listing Traffic Report. Never infers zero from top-200 absence.
@@ -196,30 +328,10 @@ class EbayPerformanceService:
                 return None
             data = r.json()
             records = data.get("records") or []
-            header_metrics = data.get("header", {}).get("metrics", [])
-            metric_keys = [m.get("key", "") for m in header_metrics]
             if not records:
-                return {
-                    "impressions": 0,
-                    "views": 0,
-                    "ctr": 0.0,
-                    "conversion_rate": 0.0,
-                    "transactions": 0,
-                }
-            rec = records[0]
-            vals = rec.get("metricValues", [])
-            entry = {}
-            for i, mv in enumerate(vals):
-                key = metric_keys[i] if i < len(metric_keys) else f"metric_{i}"
-                val = mv.get("value", 0) if mv.get("applicable", False) else 0
-                entry[key] = val
-            return {
-                "impressions": int(entry.get("LISTING_IMPRESSION_TOTAL", 0)),
-                "views": int(entry.get("LISTING_VIEWS_TOTAL", 0)),
-                "ctr": float(entry.get("CLICK_THROUGH_RATE", 0)),
-                "conversion_rate": float(entry.get("SALES_CONVERSION_RATE", 0)),
-                "transactions": int(entry.get("TRANSACTION", 0)),
-            }
+                return self._zero_traffic_entry()
+            parsed = self._parse_traffic_records(data)
+            return parsed.get(lid) or next(iter(parsed.values()))
         except Exception as exc:
             logger.error("Analytics per-listing exception for %s: %s", lid, exc)
             return None
@@ -335,8 +447,14 @@ class EbayPerformanceService:
         return result
     
     # ─── Combined Performance Data ───
-    
-    def fetch_all_performance(self, traffic_days=30, sales_days=90):
+
+    def fetch_all_performance(
+        self,
+        traffic_days=30,
+        sales_days=90,
+        listing_ids: Optional[Iterable[str]] = None,
+        auto_discover_listings: bool = True,
+    ):
         """
         获取综合性能数据: 流量 + 销售
         
@@ -349,7 +467,12 @@ class EbayPerformanceService:
                 'sales_days': int,
             }
         """
-        traffic = self.fetch_traffic_data(days=traffic_days)
+        target_ids = listing_ids
+        if target_ids is None and auto_discover_listings:
+            discovered = load_published_listing_ids()
+            if discovered:
+                target_ids = discovered
+        traffic = self.fetch_traffic_data(days=traffic_days, listing_ids=target_ids)
         sales = self.fetch_sales_data(days=sales_days)
         
         return {
@@ -362,14 +485,41 @@ class EbayPerformanceService:
         }
 
 
+def load_published_listing_ids(db_path: Optional[Path] = None) -> list[str]:
+    """Read PUBLISHED listing_ids from ebay_collection.db in read-only mode."""
+    target = Path(db_path) if db_path else (PROJECT_ROOT / "ebay_collection.db")
+    if not target.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(target.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT listing_id FROM collected_products "
+                "WHERE status = 'PUBLISHED' AND listing_id IS NOT NULL AND TRIM(listing_id) != ''"
+            ).fetchall()
+            return [str(r[0]).strip() for r in rows if r and r[0]]
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("Failed to load published listing_ids from %s: %s", target, exc)
+        return []
+
+
 def get_performance_cache_path():
     """获取性能数据缓存路径"""
     return PERFORMANCE_CACHE_FILE
 
 
 def save_performance_cache(data):
-    """保存性能数据到缓存文件"""
+    """保存性能数据到缓存文件（api_ok=False 时不覆盖已有健康缓存）"""
     cache_path = get_performance_cache_path()
+    api_ok = bool(((data or {}).get('traffic_meta') or {}).get('api_ok'))
+    if not api_ok and cache_path.exists():
+        logger.warning(
+            "Skipping save_performance_cache: traffic_meta.api_ok is False; keeping existing %s",
+            cache_path,
+        )
+        return
     # Convert defaultdicts and sets for JSON
     with open(cache_path, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2, default=str)
@@ -396,8 +546,9 @@ def load_performance_cache(max_age_hours=4):
         
         fetched_at = data.get('fetched_at', '')
         if fetched_at:
-            dt = datetime.fromisoformat(fetched_at)
-            age = datetime.now() - dt
+            dt = datetime.fromisoformat(str(fetched_at).replace('Z', '+00:00'))
+            now = datetime.now(dt.tzinfo) if dt.tzinfo is not None else datetime.now()
+            age = now - dt
             if age.total_seconds() > max_age_hours * 3600:
                 logger.info(f"Performance cache expired ({age})")
                 return None

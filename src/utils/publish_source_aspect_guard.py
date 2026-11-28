@@ -90,8 +90,8 @@ _SIMPLE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "table": ("table", "tables"),
     "sofa": ("sofa", "sofas", "couch", "couches"),
     "couch": ("sofa", "sofas", "couch", "couches"),
-    "foldable": ("foldable", "folding", "folds", "fold"),
-    "folding": ("foldable", "folding", "folds", "fold"),
+    "foldable": ("foldable", "folding", "folds", "fold", "folded", "unfolded"),
+    "folding": ("foldable", "folding", "folds", "fold", "folded", "unfolded"),
 }
 
 _COMMON_COLORS = (
