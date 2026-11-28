@@ -114,6 +114,9 @@ def eco_db(tmp_path):
                   ('PROD1', 353.1,
                    json.dumps({'total_dajian_cost': 224.74}), 'L1', 'PUBLISHED'))
         c.execute("INSERT INTO collected_products VALUES (?,?,?,?,?)",
+                  ('PROD2', 400.0,
+                   json.dumps({'total_dajian_cost': 200.0}), 'L3', 'PUBLISHED'))
+        c.execute("INSERT INTO collected_products VALUES (?,?,?,?,?)",
                   ('NOCOST', 100.0, None, 'L2', 'PUBLISHED'))
         c.commit()
     return db
@@ -184,6 +187,66 @@ def test_run_apply_sends_to_eligible_and_marks_done(tmp_queue, eco_db, tmp_path,
     assert sent['price'] == pytest.approx(expected['offer_price'])
     assert sent['price'] <= 360.0 * 0.95 + 1e-9   # eBay 5% 规则基于 live 价
     assert load_pending(action_type='send_offer') == []   # marked done
+
+
+def test_run_apply_fetches_buyer_price_when_eligible_omits_current_price(
+    tmp_queue, eco_db, tmp_path, monkeypatch
+):
+    import scripts.cro_send_offer as so
+
+    _enqueue_offer('PROD2', listing_id='L3')
+    sent = {}
+    # find_eligible_items omits currentPrice (returns None); 5% Markdown Sale is 380.0 vs BIN 400.0
+    monkeypatch.setattr(so, 'fetch_eligible_listing_ids', lambda oauth: {'L3': None})
+    monkeypatch.setattr(so, 'fetch_live_buyer_price', lambda oauth, lid: 380.0)
+    monkeypatch.setattr(
+        so,
+        'send_offer_live',
+        lambda oauth, lid, price, message=so.OFFER_MESSAGE:
+        sent.update({'lid': lid, 'price': price}) or {'ok': True, 'reason': 'sent'},
+    )
+    monkeypatch.setattr(so.time, 'sleep', lambda s: None)
+
+    rep = so.run(
+        apply_changes=True,
+        limit=10,
+        db_path=eco_db,
+        logs_dir=tmp_path / 'logs',
+        oauth=object(),
+    )
+    assert rep['done'] == ['PROD2']
+    expected = so.compute_offer(380.0, 200.0)
+    assert sent['price'] == pytest.approx(expected['offer_price'])
+    assert sent['price'] <= 380.0 * 0.95 + 1e-9
+
+
+def test_run_apply_falls_back_to_eco_price_if_buyer_price_unavailable(
+    tmp_queue, eco_db, tmp_path, monkeypatch
+):
+    import scripts.cro_send_offer as so
+
+    _enqueue_offer('PROD1', listing_id='L1')
+    sent = {}
+    monkeypatch.setattr(so, 'fetch_eligible_listing_ids', lambda oauth: {'L1': None})
+    monkeypatch.setattr(so, 'fetch_live_buyer_price', lambda oauth, lid: None)
+    monkeypatch.setattr(
+        so,
+        'send_offer_live',
+        lambda oauth, lid, price, message=so.OFFER_MESSAGE:
+        sent.update({'lid': lid, 'price': price}) or {'ok': True, 'reason': 'sent'},
+    )
+    monkeypatch.setattr(so.time, 'sleep', lambda s: None)
+
+    rep = so.run(
+        apply_changes=True,
+        limit=10,
+        db_path=eco_db,
+        logs_dir=tmp_path / 'logs',
+        oauth=object(),
+    )
+    assert rep['done'] == ['PROD1']
+    expected = so.compute_offer(353.1, 224.74)
+    assert sent['price'] == pytest.approx(expected['offer_price'])
 
 
 def test_run_apply_skips_not_eligible_non_terminal(tmp_queue, eco_db, tmp_path, monkeypatch):
