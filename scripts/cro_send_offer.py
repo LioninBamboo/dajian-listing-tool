@@ -148,6 +148,54 @@ def fetch_eligible_listing_ids(oauth, limit: int = 200) -> Dict[str, Optional[fl
     return out
 
 
+def fetch_live_buyer_price(oauth, listing_id: str) -> Optional[float]:
+    """Read live buyer-facing <CurrentPrice> via Trading GetItem.
+
+    find_eligible_items often omits currentPrice; when a 5% Markdown Sale is
+    active, Trading CurrentPrice reflects the sale price whereas local DB /
+    Inventory pricingSummary still hold the higher pre-sale price, which causes
+    5%-off offers to match the active sale price and fail with eBay 150008.
+    """
+    token_fn = getattr(oauth, 'get_valid_token', None)
+    if not callable(token_fn) or not listing_id:
+        return None
+    try:
+        import requests
+        from xml.sax.saxutils import escape as xml_escape
+        from src.services.motors_trading import parse_trading_item_price
+        try:
+            from src.utils.store_profile import get_store_profile
+            site_id = str(getattr(get_store_profile(), 'ebay_site_id', '0') or '0')
+        except Exception:
+            site_id = '0'
+        xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
+            f'<ItemID>{xml_escape(str(listing_id))}</ItemID>'
+            '</GetItemRequest>'
+        )
+        headers = {
+            'X-EBAY-API-CALL-NAME': 'GetItem',
+            'X-EBAY-API-SITEID': site_id,
+            'X-EBAY-API-COMPATIBILITY-LEVEL': '1155',
+            'X-EBAY-API-IAF-TOKEN': token_fn(),
+            'Content-Type': 'text/xml',
+        }
+        resp = requests.post(
+            'https://api.ebay.com/ws/api.dll',
+            headers=headers,
+            data=xml.encode('utf-8'),
+            timeout=25,
+            verify=False,
+        )
+        if resp.status_code != 200:
+            return None
+        return parse_trading_item_price(resp.content.decode('utf-8', 'replace'))
+    except Exception as exc:
+        logger.debug('fetch_live_buyer_price failed for %s: %s', listing_id, exc)
+        return None
+
+
 def send_offer_live(oauth, listing_id: str, offer_price: float,
                     message: str = OFFER_MESSAGE) -> Dict[str, Any]:
     """POST send_offer_to_interested_buyers. 不允许还价 (保本闸)."""
@@ -230,9 +278,12 @@ def run(apply_changes: bool, limit: int,
             continue
 
         eco = load_sku_economics(sku, db_path=db_path)
-        # apply 模式 offer 以 live 现价为基 (本地价可能过期 → 150008/150016);
+        # apply 模式 offer 以 live 买家可见现价为基 (find_eligible_items 常省略
+        # currentPrice, 且有全店 5% 促销时本地/Inventory 原价偏高 → 150008);
         # dry-run 无 API, 用本地价做预览
         live_price = eligible.get(listing_id) if apply_changes else None
+        if apply_changes and live_price is None and listing_id in eligible:
+            live_price = fetch_live_buyer_price(oauth, listing_id)
         base_price = live_price or (eco['price'] if eco else 0)
         offer = compute_offer(base_price, eco['cost'],
                               discount_pct=discount) if eco else {

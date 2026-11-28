@@ -502,6 +502,7 @@ def load_performance_readonly(ctx: ImproveContext) -> Optional[Dict[str, Any]]:
     candidates = []
     for root in roots:
         candidates.extend((
+            root / "cache" / "performance_cache.json",
             root / "logs" / "runtime_cache" / "performance_cache.json",
             root / "logs" / "_performance_cache.json",
             root / "_performance_cache.json",

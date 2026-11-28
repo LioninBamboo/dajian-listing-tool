@@ -153,3 +153,11 @@ def test_top_actions_filter_by_type():
 
 def test_summarize_empty_returns_total_zero():
     assert summarize([]) == {'total': 0}
+
+
+def test_diagnose_batch_supports_reprice_report_median_price_key():
+    diags = diagnose_batch(
+        [{**_p(sku='A', imp=500, views=2, price=130), 'categoryId': '54235'}],
+        market_data={'54235': {'median_price': 100.0, 'avg_price': 105.0}},
+    )
+    assert any(a.type == 'price_drop' for a in diags[0].actions)
