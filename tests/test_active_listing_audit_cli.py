@@ -1499,6 +1499,30 @@ def test_fix_mode_email_uses_residual_counts_not_prefix_severity_totals(tmp_path
     assert "需处理 0 条，" not in subject
 
 
+def test_audit_email_title_distinguishes_daily_stages(tmp_path):
+    report_path = tmp_path / "audit.json"
+    report_path.write_text("{}", encoding="utf-8")
+
+    with patch("src.utils.email_sender.send_email", return_value=True) as mock_send:
+        audit_fix_active_listings._send_audit_email(
+            {"mode": "live_audit", "scope": "full", "total_published": 10, "severity_counts": {"CRITICAL": 1, "HIGH": 0}, "issues": []},
+            report_path,
+        )
+        assert "刊登内容审计(全量)" in mock_send.call_args.args[0]
+
+        audit_fix_active_listings._send_audit_email(
+            {"mode": "fix", "scope": "source_report", "total_published": 2, "fixed_count": 1, "severity_counts": {"CRITICAL": 0, "HIGH": 1}, "issues": [{"sku": "S1", "selected_fix_keys": ["Material"], "issues": [{"type": "semantic_material", "severity": "HIGH"}]}]},
+            report_path,
+        )
+        assert "刊登修复报告(源参数自愈)" in mock_send.call_args.args[0]
+
+        audit_fix_active_listings._send_audit_email(
+            {"mode": "fix", "scope": "source_report", "total_published": 1, "fixed_count": 1, "severity_counts": {"CRITICAL": 0, "HIGH": 1}, "issues": [{"sku": "S1", "selected_fix_keys": ["__sync_video__"], "issues": [{"type": "missing_video", "severity": "HIGH"}]}]},
+            report_path,
+        )
+        assert "刊登修复报告(缺视频同步)" in mock_send.call_args.args[0]
+
+
 def test_residual_filter_drops_successfully_applied_scheduled_whitelist_keys_without_post_verify():
     item = {
         "selected_fix_keys": [

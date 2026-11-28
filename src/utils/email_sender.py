@@ -25,11 +25,13 @@ import socket
 import ssl
 import time
 from datetime import datetime
+from email.header import Header
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
 from email.mime.image import MIMEImage
 from email import encoders
+from email.utils import formataddr
 from pathlib import Path
 from typing import Optional, List, Tuple
 
@@ -40,25 +42,76 @@ from src.utils.store_profile import get_store_profile
 
 logger = logging.getLogger(__name__)
 IMG_SRC_PATTERN = re.compile(r'(<img\b[^>]*?\bsrc=["\'])(https?://[^"\']+)(["\'][^>]*>)', re.IGNORECASE)
-_BRACKET_PREFIX = re.compile(r"^\[[^\]]+\]\s*")
+_BRACKET_PREFIX = re.compile(r"^\[([^\]]+)\]\s*")
+_KNOWN_STORE_TAGS = ("aquaverve", "grovepop", "aquarides", "dajian", "三店汇总")
+_BODY_OPEN_TAG_RE = re.compile(r"(<body\b[^>]*>)", re.IGNORECASE)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _ENV_LOADED = False
 EMAIL_REPORT_RETENTION_DAYS = int(os.getenv("EMAIL_REPORT_RETENTION_DAYS", "3") or 3)
+
+_STORE_DISPLAY_META = {
+    "aquaverve": (
+        "AquaVerve 主店(家居)",
+        "#1a365d",
+        "🏪 所属店铺：主店 AquaVerve（家居 / Dajian）",
+    ),
+    "grovepop": (
+        "GrovePop 庭院宠物",
+        "#1e6b3a",
+        "🌿 所属店铺：分店 GrovePop（户外庭院 / 宠物）",
+    ),
+    "aquarides": (
+        "AquaRides 汽配",
+        "#8b2635",
+        "🚗 所属店铺：汽配店 AquaRides（Auto Parts）",
+    ),
+}
+
+
+def _store_brand_meta() -> Tuple[str, str, str, str]:
+    """Return (brand, from_display, badge_bg, badge_label) for the active store."""
+    brand = str(getattr(get_store_profile(), "brand_name", "") or "").strip() or "Store"
+    meta = _STORE_DISPLAY_META.get(brand.lower())
+    if meta:
+        return (brand, *meta)
+    return (brand, brand, "#334155", f"🏬 所属店铺：{brand}")
 
 
 def brand_email_subject(subject: str) -> str:
     """Prefix subject with [brand_name] for multi-store inbox filtering.
 
-    Already-bracketed subjects are left alone so callers that already brand
-    (MI digest, inventory ops) do not get stacked prefixes.
+    Only skip prefixing when the leading ``[...]`` actually names a store
+    (current brand or a known store tag); task-type prefixes like
+    ``[Semantic Rewrite]`` or ``[广告恢复审计]`` still receive the store tag.
     """
     text = str(subject or "").strip()
     if not text:
         text = "(no subject)"
-    if _BRACKET_PREFIX.match(text):
-        return text
-    brand = str(getattr(get_store_profile(), "brand_name", "") or "").strip() or "Store"
+    brand = _store_brand_meta()[0]
+    m = _BRACKET_PREFIX.match(text)
+    if m:
+        leading_tag = m.group(1).strip().lower()
+        known = {brand.lower(), *_KNOWN_STORE_TAGS}
+        if any(tag in leading_tag for tag in known):
+            return text
     return f"[{brand}] {text}"
+
+
+def _inject_store_banner(html_body: str, subject: str = "") -> str:
+    """Prepend a high-contrast store identity banner to single-store HTML emails."""
+    if not html_body or "data-store-banner=" in html_body:
+        return html_body
+    if "三店汇总" in subject or "三店运营日报" in subject:
+        return html_body
+    _, _, badge_bg, badge_label = _store_brand_meta()
+    banner = (
+        f'<div data-store-banner="1" style="background:{badge_bg};color:#fff;'
+        f'padding:8px 14px;border-radius:6px;font-size:14px;font-weight:700;'
+        f'margin:0 0 12px 0;font-family:Arial,sans-serif;">{badge_label}</div>'
+    )
+    if _BODY_OPEN_TAG_RE.search(html_body):
+        return _BODY_OPEN_TAG_RE.sub(rf"\1\n{banner}", html_body, count=1)
+    return f"{banner}\n{html_body}"
 # ---------------------------------------------------------------------------
 # SMTP 提供商配置: (显示名, 主机, 端口, 是否SSL, 是否STARTTLS)
 # ---------------------------------------------------------------------------
@@ -171,6 +224,7 @@ def send_email(
     """
     _ensure_env_loaded()
     subject = brand_email_subject(subject)
+    html_body = _inject_store_banner(html_body, subject=subject)
 
     # ---- 本地保存（保底） ----
     local_path = _save_local_report(subject, html_body)
@@ -293,7 +347,11 @@ def _build_mime_message(
     """构建 MIME 邮件对象"""
     msg = MIMEMultipart("mixed")
     msg["Subject"] = subject
-    msg["From"] = sender
+    if sender and "<" not in sender:
+        _, from_display, _, _ = _store_brand_meta()
+        msg["From"] = formataddr((str(Header(from_display, "utf-8")), sender))
+    else:
+        msg["From"] = sender
     msg["To"] = to_email
 
     # HTML 正文 + 内嵌图片

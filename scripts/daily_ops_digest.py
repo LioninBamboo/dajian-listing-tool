@@ -237,9 +237,9 @@ def main() -> int:
             if status in {"failed", "error", "timeout", "partial_success"}:
                 bad.append(f"{s['label']}:{name}={status}")
     if bad:
-        subject = f"三店运营日报 {now.strftime('%m-%d')} · 需关注 {len(bad)} 项"
+        subject = f"[三店汇总] 三店运营日报 {now.strftime('%m-%d')} · 需关注 {len(bad)} 项"
     else:
-        subject = f"三店运营日报 {now.strftime('%m-%d')} · 正常"
+        subject = f"[三店汇总] 三店运营日报 {now.strftime('%m-%d')} · 正常"
 
     out = ROOT / "reports" / f"daily_ops_digest_{now.strftime('%Y%m%d_%H%M%S')}.html"
     out.parent.mkdir(parents=True, exist_ok=True)
