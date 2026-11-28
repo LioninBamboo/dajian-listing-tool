@@ -74,3 +74,62 @@ def test_send_email_applies_brand_prefix_to_smtp_and_local(monkeypatch, tmp_path
     assert ok is True
     assert saved["local_subject"] == "[AquaRides] CRO 标题热词优化日报"
     assert built["subject"] == "[AquaRides] CRO 标题热词优化日报"
+
+
+def test_brand_email_subject_keeps_prefix_for_task_tags(monkeypatch):
+    monkeypatch.setattr(
+        email_sender,
+        "get_store_profile",
+        lambda: StoreProfile(brand_name="AquaVerve"),
+    )
+    assert (
+        email_sender.brand_email_subject("[Semantic Rewrite] completed ok=21")
+        == "[AquaVerve] [Semantic Rewrite] completed ok=21"
+    )
+    assert (
+        email_sender.brand_email_subject("[广告恢复审计] 恢复 1")
+        == "[AquaVerve] [广告恢复审计] 恢复 1"
+    )
+    assert (
+        email_sender.brand_email_subject("[三店汇总] 三店运营日报 11-24 · 正常")
+        == "[三店汇总] 三店运营日报 11-24 · 正常"
+    )
+
+
+def test_build_mime_message_sets_store_display_name_in_from_and_banner(monkeypatch):
+    from email.header import decode_header
+    from email.utils import parseaddr
+
+    monkeypatch.setattr(
+        email_sender,
+        "get_store_profile",
+        lambda: StoreProfile(brand_name="GrovePop"),
+    )
+    msg = email_sender._build_mime_message(
+        "lioninbamboo@163.com",
+        "lioninbamboo@163.com",
+        "[GrovePop] Test",
+        email_sender._inject_store_banner("<p>body</p>", subject="[GrovePop] Test"),
+        None,
+    )
+    raw_name, addr = parseaddr(msg["From"])
+    decoded_parts = decode_header(raw_name)
+    display = "".join(
+        part.decode(enc or "utf-8") if isinstance(part, bytes) else part
+        for part, enc in decoded_parts
+    )
+    assert addr == "lioninbamboo@163.com"
+    assert "GrovePop" in display
+    payload_html = msg.get_payload()[0].get_payload()[0].get_payload()[0].get_payload(decode=True).decode("utf-8")
+    assert 'data-store-banner="1"' in payload_html
+    assert "GrovePop" in payload_html
+
+
+def test_inject_store_banner_skips_three_store_digest(monkeypatch):
+    monkeypatch.setattr(
+        email_sender,
+        "get_store_profile",
+        lambda: StoreProfile(brand_name="AquaVerve"),
+    )
+    html = "<html><body><h1>三店运营日报</h1></body></html>"
+    assert email_sender._inject_store_banner(html, subject="[三店汇总] 三店运营日报") == html

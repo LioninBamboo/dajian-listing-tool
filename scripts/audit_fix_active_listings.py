@@ -2633,6 +2633,32 @@ def _store_email_label() -> str:
     return _shared_store_email_label(brand_getter=_brand_getter)
 
 
+def _audit_email_title_prefix(report: dict, store_label: str) -> str:
+    """Build a stage-distinguished email title prefix keeping existing substrings."""
+    mode = str(report.get("mode", ""))
+    scope = str(report.get("scope", ""))
+    issues = report.get("issues") or []
+    if mode == "fix":
+        fix_keys = {
+            str(k)
+            for item in issues
+            for k in (item.get("selected_fix_keys") or [])
+        }
+        issue_types = {
+            str(iss.get("type") or "")
+            for item in issues
+            for iss in (item.get("issues") or [])
+        }
+        if "__sync_video__" in fix_keys or issue_types == {"missing_video"}:
+            return f"[{store_label}] 刊登修复报告(缺视频同步)"
+        if scope == "source_report":
+            return f"[{store_label}] 刊登修复报告(源参数自愈)"
+        return f"[{store_label}] 刊登修复报告"
+    if scope == "full":
+        return f"[{store_label}] 刊登内容审计(全量)"
+    return f"[{store_label}] 刊登内容审计"
+
+
 def _send_audit_email(report, report_path):
     from src.utils.email_sender import send_email
 
@@ -2704,14 +2730,13 @@ def _send_audit_email(report, report_path):
             prior_meta = ""
     delta_lines = _format_type_delta_lines(type_counts, prior_counts) if prior_counts else []
 
+    title_prefix = _audit_email_title_prefix(report, store_label)
     summary = f"检查 {total_published} 条，{n_action_rows} 条需处理（CRITICAL {n_critical} / HIGH {n_high}）"
     if total_transport_failures:
         summary = f"{summary}，另有 {total_transport_failures} 条抓取/availability 异常"
     if mode == "fix":
         summary = f"{summary}，已修复 {fixed_count} 条"
-        subject = f"[{store_label}] 刊登修复报告 - {summary}"
-    else:
-        subject = f"[{store_label}] 刊登内容审计 - {summary}"
+    subject = f"{title_prefix} - {summary}"
 
     # Fix table: show applied fixes; omit pre-fix issue dump (use residual section).
     display_fixed = []
@@ -2851,11 +2876,7 @@ def _send_audit_email(report, report_path):
             rows=transport_rows,
         )
 
-    heading = (
-        f"[{store_label}] 刊登修复报告"
-        if mode == "fix"
-        else f"[{store_label}] 刊登内容审计"
-    )
+    heading = title_prefix
     _banner_bg = "#c0392b" if (n_critical or n_high) else "#27ae60"
     _banner_txt = (f"需处理 {n_action_rows} 条：CRITICAL {n_critical} · HIGH {n_high}"
                    if (n_critical or n_high) else "本次无需人工处理的 CRITICAL/HIGH 问题 ✅")
