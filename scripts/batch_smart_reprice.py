@@ -934,7 +934,14 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
             offer_id = offer['offerId']
 
             # Update price
-            offer['pricingSummary']['price']['value'] = str(round(new_price, 2))
+            pricing_summary = offer.setdefault('pricingSummary', {})
+            price_obj = pricing_summary.get('price')
+            if not isinstance(price_obj, dict):
+                price_obj = {'currency': 'USD'}
+                pricing_summary['price'] = price_obj
+            elif not price_obj.get('currency'):
+                price_obj['currency'] = 'USD'
+            price_obj['value'] = str(round(new_price, 2))
             put_url = f"https://api.ebay.com/sell/inventory/v1/offer/{offer_id}"
 
             for put_attempt in range(1, 4):
@@ -975,6 +982,21 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
                         except Exception as e:
                             log.error(f"  {sku}: promotion-aware exception: {e}")
                             return False
+
+                    err_lower = err_msg.lower()
+                    is_migrated_inventory_reject = (
+                        r.status_code == 400
+                        and bool(expected_listing_id)
+                        and ('availability not found' in err_lower or 'listingpolicies' in err_lower)
+                    )
+                    if is_migrated_inventory_reject:
+                        log.warning(
+                            f"  {sku}: migrated offer PUT failed ({r.status_code}: {err_msg[:120]}); "
+                            f"falling back to Trading ReviseFixedPriceItem"
+                        )
+                        if update_trading_price(oauth, sku, new_price, expected_listing_id):
+                            return PriceWriteResult(new_price)
+                        return False
 
                     last_error = f"PUT offer failed {r.status_code}: {err_msg[:150]}"
                     if _is_transient_http_error(r.status_code) and put_attempt < 3:
@@ -1034,7 +1056,9 @@ def fetch_live_offer_price(oauth, sku: str, expected_listing_id: str = None):
         if not offer:
             return None
         price_value = offer.get('pricingSummary', {}).get('price', {}).get('value')
-        return float(price_value) if price_value is not None else None
+        if price_value is not None:
+            return float(price_value)
+        return fetch_trading_item_price(oauth, expected_listing_id) if expected_listing_id else None
     except Exception:
         return None
 

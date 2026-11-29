@@ -295,3 +295,48 @@ def test_read_current_listing_price_trading_does_not_raise():
             )
             is None
         )
+
+
+def test_migrated_inventory_offer_availability_error_falls_back_to_trading():
+    from scripts import batch_smart_reprice as reprice
+
+    oauth = MagicMock()
+    oauth.get_valid_token.return_value = "tok"
+    profile = StoreProfile(listing_channel="inventory", ebay_site_id="0")
+    offer_resp = _JsonResp(
+        {
+            "offers": [
+                {
+                    "offerId": "179326486011",
+                    "sku": "W465P429785",
+                    "pricingSummary": {"price": {"currency": "USD", "value": "51.87"}},
+                    "listing": {"listingId": "366451032646"},
+                }
+            ]
+        },
+        status_code=200,
+    )
+    put_err = _JsonResp(
+        {"errors": [{"message": "Input error. Seller Inventory Service can not publish the data. Availability not found."}]},
+        status_code=400,
+    )
+    revise_ok = _XmlResp("<ReviseFixedPriceItemResponse><Ack>Success</Ack></ReviseFixedPriceItemResponse>")
+
+    with patch(
+        "src.services.repricing_guard.precheck_price", return_value=(True, "ok")
+    ), patch(
+        "src.utils.store_profile.get_store_profile", return_value=profile
+    ), patch.object(
+        reprice.requests, "get", return_value=offer_resp
+    ), patch.object(
+        reprice.requests, "put", return_value=put_err
+    ), patch.object(
+        reprice.requests, "post", return_value=revise_ok
+    ) as post:
+        ok = reprice.update_ebay_price(
+            oauth, "W465P429785", 51.87, expected_listing_id="366451032646"
+        )
+
+    assert ok.written_price == pytest.approx(51.87)
+    post.assert_called_once()
+    assert post.call_args.kwargs["headers"]["X-EBAY-API-CALL-NAME"] == "ReviseFixedPriceItem"
