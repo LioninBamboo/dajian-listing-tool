@@ -212,3 +212,35 @@ class TestRepriceInsightsFallback:
         assert classify_daily_task_outcome(
             {"smart_reprice": {"status": "error", "error": "token expired"}}
         ) == "failed"
+
+
+class TestHealthCheckItemLevelFailure:
+    """2026-11-28: one migrated offer (W465P429785) failing in sales_health_check
+    auto-fix marked all of daily_tasks as failed and blocked downstream CRO."""
+
+    def test_health_check_sku_write_failure_is_partial_not_failed(self):
+        from src.utils.task_result_status import (
+            classify_daily_task_outcome,
+            exit_code_for_task_results,
+        )
+
+        results = {
+            "inventory": {"checked_count": 1520, "error_count": 0},
+            "health_check": {
+                "summary": {"total_listings": 1518, "problems": 1229},
+                "actions_taken": [
+                    {"sku": "OK1", "action": "price_cut", "status": "success"},
+                    {"sku": "W465P429785", "action": "price_cut", "status": "failed"},
+                ],
+                "quantity_audit": {"checked_count": 1518, "error_count": 0},
+            },
+        }
+        assert classify_daily_task_outcome(results) == "partial_success"
+        assert exit_code_for_task_results(results) == 2
+
+    def test_health_check_top_level_error_still_failed(self):
+        from src.utils.task_result_status import classify_daily_task_outcome
+
+        assert classify_daily_task_outcome(
+            {"health_check": {"error": "Analytics timeout"}}
+        ) == "failed"

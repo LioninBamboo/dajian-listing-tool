@@ -162,12 +162,48 @@ def _is_mi_snapshot_item_level_failure(result: Any) -> bool:
     return _int_field(auto_prepared, "failed") > 0
 
 
+def _is_health_check_item_level_failure(result: Any) -> bool:
+    """True when sales_health_check completed its audit and only per-SKU fixes failed."""
+
+    if not isinstance(result, Mapping):
+        return False
+    if str(result.get("status") or "").strip().lower() in _FAILURE_STATUSES:
+        return False
+    if result.get("error"):
+        return False
+    summary = result.get("summary")
+    if not isinstance(summary, Mapping):
+        return False
+
+    saw_item_failure = False
+    for key, val in result.items():
+        if key in {"summary", "details", "email_html", "timestamp"}:
+            continue
+        if key == "quantity_audit":
+            if has_task_failure(val):
+                if not _is_inventory_item_level_failure(val):
+                    return False
+                saw_item_failure = True
+            continue
+        if key == "actions_taken":
+            if not isinstance(val, Sequence) or isinstance(val, (str, bytes, bytearray)):
+                return False
+            if any(has_task_failure(item) for item in val):
+                saw_item_failure = True
+            continue
+        if has_task_failure(val):
+            return False
+
+    return saw_item_failure
+
+
 # Sub-task name -> recognizer for "completed run with item-level errors only".
 _ITEM_LEVEL_FAILURE_RECOGNIZERS = {
     "smart_reprice": _is_reprice_item_level_failure,
     "inventory": _is_inventory_item_level_failure,
     "inventory_sync": _is_inventory_item_level_failure,
     "mi_snapshot": _is_mi_snapshot_item_level_failure,
+    "health_check": _is_health_check_item_level_failure,
 }
 
 
