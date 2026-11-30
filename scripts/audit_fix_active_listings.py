@@ -1053,6 +1053,33 @@ def audit_single_product(
                 ),
             })
 
+    if stored_category:
+        try:
+            from src.utils.publish_fee_preview import (
+                category_is_high_fee,
+                resolve_category_taxonomy_path,
+            )
+
+            stored_path = resolve_category_taxonomy_path(stored_category)
+            if category_is_high_fee(
+                stored_category,
+                stored_path,
+                stored_category_name,
+            ):
+                issues.append({
+                    "type": "category_high_fee",
+                    "severity": "CRITICAL",
+                    "report_only": True,
+                    "current": stored_category,
+                    "detail": (
+                        f"stored category {stored_category} "
+                        f"({stored_path or stored_category_name or 'high-fee'}) "
+                        "is in high_fee_category_blacklist"
+                    ),
+                })
+        except Exception:
+            pass
+
     for flag in category_gate_report_flags(stored_category, optimization=opt):
         issues.append({
             "type": flag,
@@ -2956,7 +2983,7 @@ def _send_audit_email(report, report_path):
 
 
 
-def rebuild_specifications_table(attrs, specs, aspects, assembly_required=None):
+def rebuild_specifications_table(attrs, specs, aspects, assembly_required=None, profile=None):
     from src.utils.dimension_helpers import extract_all_dimensions
     dims = extract_all_dimensions(attrs)
     dim_str = ""
@@ -3001,7 +3028,7 @@ def rebuild_specifications_table(attrs, specs, aspects, assembly_required=None):
     table_rows = "\n".join(rows)
 
     from src.utils.store_profile import get_store_profile
-    _p = get_store_profile()
+    _p = profile if profile is not None else get_store_profile()
     _hcol = getattr(_p, "theme_banner_from", "#0d1b2a")
     _acc = getattr(_p, "theme_accent", "#d4af37")
     html = f'''<!-- Specifications Table --><div style="padding:25px;background:#fff"><h3 style="margin:0 0 15px;font-size:16px;color:{_hcol};border-left:4px solid {_acc};padding-left:12px">SPECIFICATIONS</h3><table style="width:100%;border-collapse:collapse">{table_rows}</table></div>'''
@@ -3081,18 +3108,25 @@ def build_structured_description_from_source(
     package_includes = html.escape(
         _build_package_includes_copy(title, source_description, aspects, assembly_required)
     )
+    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+    from src.utils.store_profile import get_store_profile
+
+    _profile = resolve_effective_listing_profile(
+        get_store_profile(),
+        title=title or "",
+        description=source_description or "",
+        attributes=attrs or {},
+        specs=specs or {},
+    )
     specifications_html = rebuild_specifications_table(
         attrs,
         specs,
         aspects,
         assembly_required=assembly_required,
+        profile=_profile,
     )
-
-    from src.utils.store_profile import get_store_profile
-
-    _profile = get_store_profile()
     # Theme colors come from the profile so a specialized instance (GrovePop garden)
-    # rebrands this SAME mature layout instead of maintaining a separate template.
+    # or tool-mode product rebrands this SAME mature layout instead of maintaining a separate template.
     c_from = getattr(_profile, "theme_banner_from", "#0d1b2a")
     c_to = getattr(_profile, "theme_banner_to", "#1a365d")
     c_accent = getattr(_profile, "theme_accent", "#d4af37")

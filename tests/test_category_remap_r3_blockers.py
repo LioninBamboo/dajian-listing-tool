@@ -618,3 +618,27 @@ def test_edge_blacklist_emptiness_respects_applies_to_stores(tmp_path, monkeypat
         encoding="utf-8",
     )
     assert publish_fee_preview.blacklist_file_is_empty(str(path2)) is False
+
+
+def test_edge_stored_matching_suggested_alternative_keeps_without_invalid_leaf_noise():
+    side_dec = resolve_category_decision(
+        "Narrow Wood Look Side Table with Storage Basket and Foldable Design 18.9",
+        "",
+        "",
+        "38204",
+        "Tables",
+        index=INDEX,
+    )
+    assert side_dec.keep is True
+    assert side_dec.reason == "stored_matches_suggested_alternative"
+
+    curio_dec = resolve_category_decision(
+        "Lighted Glass Curio Cabinet with Adjustable Shelves 25.",
+        "",
+        "",
+        "20487",
+        "Cabinets & Cupboards",
+        index=INDEX,
+    )
+    assert curio_dec.keep is True
+    assert curio_dec.reason == "stored_matches_suggested_alternative"

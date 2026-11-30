@@ -311,7 +311,9 @@ _HEAD_FITS_STORED = {
 _TOOL_TITLE_RE = re.compile(
     r"\b(?:bolt\s+cutters?|vises?|clamps?|workbenches?|work\s+bench|"
     r"tool\s+sets?|air\s+tanks?|air\s+compressors?|tool\s+chest|"
-    r"tool\s+cabinet|power\s+tools?|impact\s+wrench)\b",
+    r"tool\s+cabinet|power\s+tools?|impact\s+wrench|"
+    r"router\s+tables?|router\s+lifts?|table\s+saw\s+stands?|"
+    r"(?:waste\s+)?oil\s+extractors?)\b",
     re.IGNORECASE,
 )
 _KITCHEN_ISLAND_TITLE_RE = re.compile(
@@ -433,6 +435,16 @@ _HEAD_NOUN_SUGGESTED_LEAF: dict[str, tuple[str, str, str]] = {
     "bathroom mirror cabinet": ("176991", "medicine", "high"),
     "trimming tool": ("71277", "trimmer", "med"),
     "string trimmer": ("71277", "trimmer", "med"),
+    "hedge trimmer": ("71268", "hedge_trimmer", "high"),
+    "bolt cutter": ("178973", "cutting_tool", "high"),
+    "router table": ("75680", "router_table", "high"),
+    "router lift": ("75680", "router_table", "med"),
+    "table saw stand": ("43593", "tool_stand", "high"),
+    "garage storage rack": ("30543", "tool_shelving", "med"),
+    "overhead garage storage rack": ("30543", "tool_shelving", "med"),
+    "wire shelving unit": ("30543", "tool_shelving", "med"),
+    "tire rack": ("130145", "wall_tool_rack", "med"),
+    "oil extractor": ("184653", "air_tool", "med"),
     "fogger": ("181037", "fogger", "med"),
     "drill press": ("71296", "drill_press", "high"),
     "fruit press": ("260139", "brewing", "med"),
@@ -487,6 +499,14 @@ _SUGGESTION_LEAF_FAMILY: dict[str, str] = {
     "42425": "medicine",
     "42428": "medicine",
     "71277": "trimmer",
+    "71268": "hedge_trimmer",
+    "178973": "cutting_tool",
+    "75680": "router_table",
+    "43593": "tool_stand",
+    "30543": "tool_shelving",
+    "130145": "wall_tool_rack",
+    "184653": "air_tool",
+    "30506": "air_compressor",
     "181037": "fogger",
     "71296": "drill_press",
     "260139": "brewing",
@@ -519,6 +539,15 @@ _SUGGESTION_LEAF_FAMILY: dict[str, str] = {
 _TOOL_APPLIANCE_TOY_FAMILIES = frozenset(
     {
         "trimmer",
+        "hedge_trimmer",
+        "cutting_tool",
+        "router_table",
+        "tool_stand",
+        "tool_shelving",
+        "wall_tool_rack",
+        "air_tool",
+        "air_compressor",
+        "workshop_equip",
         "fogger",
         "drill_press",
         "brewing",
@@ -1049,7 +1078,10 @@ def pet_species_mismatch_reason(title: str, path: str) -> str | None:
 
 _TOOL_GARAGE_PRODUCT_RE = re.compile(
     r"\b(?:tool\s+chests?|tool\s+box(?:es)?|tool\s+carts?|tool\s+storages?|"
-    r"tool\s+cabinets?|floor\s+jacks?|bolt\s+cutters?|creepers?|mechanics?)\b",
+    r"tool\s+cabinets?|floor\s+jacks?|bolt\s+cutters?|creepers?|mechanics?|"
+    r"router\s+tables?|router\s+lifts?|table\s+saw\s+stands?|saw\s+stands?|"
+    r"shop\s+press(?:es)?|overhead\s+garage\s+(?:storage\s+)?racks?|"
+    r"tire\s+racks?|support\s+poles?|3rd\s+hand\s+support|(?:waste\s+)?oil\s+extractors?)\b",
     re.IGNORECASE,
 )
 _CREEPER_RE = re.compile(r"\bcreepers?\b", re.IGNORECASE)
@@ -1543,6 +1575,12 @@ def _finalize_decision(
         )
         if not ok:
             alt = suggested_alternative_for(decision.category_id, decision.kind, title)
+            if stored and stored_ok and alt and alt == stored:
+                return CategoryDecision(
+                    None,
+                    "keep",
+                    "stored_matches_suggested_alternative",
+                )
             if stored and not stored_ok and decision.category_id == stored:
                 return CategoryDecision(
                     None,
@@ -2012,6 +2050,17 @@ class Verdict:
 # (phrase, family, implied top-level branches, is_set)
 _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("outdoor kitchen island", "grill_cart", ("Home & Garden",), False),
+    ("overhead garage storage rack", "tool_shelving", ("Home & Garden",), False),
+    ("garage storage rack", "tool_shelving", ("Home & Garden",), False),
+    ("wire shelving unit", "tool_shelving", ("Home & Garden",), False),
+    ("table saw stand", "tool_stand", ("Home & Garden",), False),
+    ("router table", "router_table", ("Home & Garden",), False),
+    ("router lift", "router_table", ("Home & Garden",), False),
+    ("bolt cutter", "cutting_tool", ("Home & Garden",), False),
+    ("hedge trimmer", "hedge_trimmer", ("Home & Garden",), False),
+    ("oil extractor", "air_tool", ("Home & Garden",), False),
+    ("shop press", "workshop_equip", ("Home & Garden",), False),
+    ("tire rack", "wall_tool_rack", ("Home & Garden",), False),
     ("bar table set", "set", ("Home & Garden",), True),
     ("dining table set", "set", ("Home & Garden",), True),
     ("nook dining set", "set", ("Home & Garden",), True),
@@ -2021,7 +2070,7 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("kitchen island cart", "kitchen_island", ("Home & Garden",), False),
     ("lumbar support chair", "chair", ("Home & Garden", "Business & Industrial"), False),
     ("entertainment center", "tv_stand", ("Home & Garden",), False),
-    ("stabilizer jack", "rv_jack", ("eBay Motors",), False),
+    ("stabilizer jack", "rv_jack", ("Home & Garden", "Business & Industrial", "eBay Motors"), False),
     ("leveling block", "rv_leveling", ("eBay Motors",), False),
     ("trailer hitch", "hitch", ("eBay Motors",), False),
     ("truck hitch", "hitch", ("eBay Motors",), False),
@@ -2074,7 +2123,7 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("pet cage", "dog_crate", ("Pet Supplies",), False),
     ("dog ramp", "pet_ramp", ("Pet Supplies",), False),
     ("kids bike", "bike", ("Sporting Goods",), False),
-    ("rv jack", "rv_jack", ("eBay Motors",), False),
+    ("rv jack", "rv_jack", ("Home & Garden", "Business & Industrial", "eBay Motors"), False),
     ("loveseat", "sofa", ("Home & Garden",), False),
     ("sectional", "sofa", ("Home & Garden",), False),
     ("vanity", "vanity", ("Home & Garden",), False),
@@ -2093,11 +2142,11 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("sofa", "sofa", ("Home & Garden",), False),
     ("couch", "sofa", ("Home & Garden",), False),
     ("bench", "bench", ("Home & Garden",), False),
-    ("dolly", "dolly", ("eBay Motors",), False),
+    ("dolly", "dolly", ("Home & Garden", "Business & Industrial", "eBay Motors"), False),
     ("hitch", "hitch", ("eBay Motors",), False),
     ("bike", "bike", ("Sporting Goods",), False),
     ("bicycle", "bike", ("Sporting Goods",), False),
-    ("jack", "rv_jack", ("eBay Motors",), False),
+    ("jack", "rv_jack", ("Home & Garden", "Business & Industrial", "eBay Motors"), False),
 )
 
 _PRODUCT_TYPE_BY_PHRASE = {row[0]: row for row in _PRODUCT_TYPE_ROWS}
@@ -2127,6 +2176,11 @@ _CATEGORY_ID_FAMILY: dict[str, str] = {
     "88057": "desk",
     "303": "hand_tool",
     "184155": "hand_tool",
+    "65530": "dolly",
+    "130147": "dolly",
+    "43593": "rv_jack",
+    "259672": "rv_jack",
+    "95495": "trailer",
     "125085": "chest",
     "22656": "hall_tree",
     "161059": "trash_storage",
@@ -2165,6 +2219,15 @@ _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
     ("tv stands and entertainment units", "tv_stand"),
     ("desks and tables", "desk"),
     ("other hand tools", "hand_tool"),
+    ("cutting tools", "cutting_tool"),
+    ("hedge trimmers", "hedge_trimmer"),
+    ("router tables", "router_table"),
+    ("jacks, stands and sawhorses", "tool_stand"),
+    ("shelving and racking systems", "tool_shelving"),
+    ("wall tool racks", "wall_tool_rack"),
+    ("other air tools", "air_tool"),
+    ("air compressors", "air_compressor"),
+    ("workshop equipment accessories", "workshop_equip"),
     ("trunks and chests", "chest"),
     ("cabinets and cupboards", "cabinet"),
     ("bar stools and stools", "stool"),
@@ -2190,6 +2253,8 @@ _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
 # furniture Cabinets & Cupboards (20487) or Vanities (32878).
 _FAMILY_COMPAT_ONE_WAY = {
     ("cabinet", "bathroom_cabinet"),
+    ("dolly", "hand_tool"),
+    ("air_tool", "air_compressor"),
 }
 
 _LEAF_CONFLICTS = {
@@ -2551,6 +2616,11 @@ def prepublish_category_check(
         motors_path = path.startswith("eBay Motors")
         if motors_path and not _is_motors_store(store):
             return Verdict(False, "wrong_store", _report_only_suggestion(cid, hay, index=flat))
+
+        from src.utils.publish_fee_preview import category_is_high_fee
+
+        if category_is_high_fee(cid, path, display_name):
+            return Verdict(False, "high_fee_category", _report_only_suggestion(cid, hay, index=flat))
 
         signal = extract_product_type_signal(hay, attributes, description)
         mapped = map_product_type(signal) if signal else None

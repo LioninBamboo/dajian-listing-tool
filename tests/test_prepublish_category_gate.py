@@ -874,3 +874,58 @@ def test_fireplace_screen_passes_on_fireplace_leaf_38221():
     )
     assert verdict.ok is True
     assert verdict.reason == ""
+
+
+def test_dolly_and_stabilizer_jack_allow_tree0_non_motors_leaves_on_main():
+    ext = dict(INDEX)
+    ext.update(
+        {
+                "184149": ("Carts & Trucks", "26238"),
+                "26238": ("Material Handling", "900028"),
+                "184155": ("Furniture & Appliance Dollies", "184149"),
+                "65530": ("Drum Trucks & Hand Trucks", "184149"),
+                "43593": ("Jacks, Stands & Sawhorses", "900001"),
+                "259672": ("Stabilizer Jacks", "900028"),
+                "95495": ("Trailers", "900028"),
+        }
+    )
+    assert prepublish_category_check(
+        "W465P193396",
+        "184155",
+        "Furniture & Appliance Dollies",
+        "Electric Trailer Dolly 5000 lbs Capacity 22 ft/min 8 Inch Wheel Steel Silver",
+        store="main",
+        index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P193396",
+        "65530",
+        "Drum Trucks & Hand Trucks",
+        "Electric Trailer Dolly 5000 lbs Capacity 22 ft/min 8 Inch Wheel Steel Silver",
+        store="main",
+        index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P423164",
+        "43593",
+        "Jacks, Stands & Sawhorses",
+        "4-Pack RV Stabilizer Jacks 3300 Lbs Each Adjustable Screw Jacks 11-17 in Green",
+        store="main",
+        index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P423164",
+        "259672",
+        "Stabilizer Jacks",
+        "4-Pack RV Stabilizer Jacks 3300 Lbs Each Adjustable Screw Jacks 11-17 in Green",
+        store="main",
+        index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P193396",
+        "95495",
+        "Trailers",
+        "Electric Trailer Dolly 5000 lbs Capacity 22 ft/min 8 Inch Wheel Steel Silver",
+        store="main",
+        index=ext,
+    ).ok is False
