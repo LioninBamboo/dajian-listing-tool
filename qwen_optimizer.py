@@ -840,10 +840,17 @@ class QwenOptimizer:
             build_auto_technical_user_prompt,
             detect_auto_mode,
             finalize_auto_technical_listing,
+            resolve_effective_listing_profile,
         )
 
-        profile = get_store_profile()
         mode = detect_auto_mode(original_title, original_description, attributes, compatibility)
+        profile = resolve_effective_listing_profile(
+            get_store_profile(),
+            title=original_title,
+            description=original_description,
+            attributes=attributes,
+            specs=specs,
+        )
         print(f"🔧 Starting auto-technical optimization ({mode}) for: {str(original_title)[:50]}...")
 
         system_prompt = build_auto_technical_system_prompt(profile, mode)
@@ -1093,6 +1100,8 @@ class QwenOptimizer:
         # Sub-store instances route to their own template path. Furniture (the
         # main store, template_style == "furniture_classic") falls through to the
         # existing logic below, completely unchanged.
+        from src.services.auto_technical_prompt import is_tool_product
+
         _style = get_store_profile().template_style
         if _style == "arttoy_hype":
             return self.optimize_arttoy_listing(
@@ -1102,7 +1111,10 @@ class QwenOptimizer:
                 specs=specs,
                 market_intel=market_intel,
             )
-        if _style == "auto_technical":
+        if _style == "auto_technical" or (
+            _style == "furniture_classic"
+            and is_tool_product(original_title, original_description, attributes=attributes, specs=specs)
+        ):
             return self.optimize_auto_technical_listing(
                 original_title,
                 original_description,

@@ -2866,6 +2866,11 @@ def build_store_description_shell(
     tagline = html_lib.escape(str(getattr(profile, "brand_tagline", "") or ""))
     footer_html = _store_footer_html(profile)
     safe_title = html_lib.escape(_clean_text(title) or brand)
+    c_from = html_lib.escape(str(getattr(profile, "theme_banner_from", "#0d1b2a") or "#0d1b2a"))
+    c_to = html_lib.escape(str(getattr(profile, "theme_banner_to", "#1a365d") or "#1a365d"))
+    c_accent = html_lib.escape(str(getattr(profile, "theme_accent", "#d4af37") or "#d4af37"))
+    c_ink = html_lib.escape(str(getattr(profile, "theme_ink", "#1a1a1a") or "#1a1a1a"))
+    c_sect = html_lib.escape(str(getattr(profile, "theme_section_bg", "#f8f9fa") or "#f8f9fa"))
     # Never nest a second banner/title when the body already carries one.
     body = dedupe_store_description_headers(body_html or "", profile)
     if description_has_store_banner(body, profile):
@@ -2873,12 +2878,12 @@ def build_store_description_shell(
             body = f"{body}{footer_html}"
         return body
     return (
-        '<div style="max-width:900px;margin:0 auto;font-family:Arial,sans-serif;color:#1a1a1a;line-height:1.7">'
-        '<div style="text-align:center;padding:30px 15px;background:linear-gradient(135deg,#0d1b2a 0%,#1a365d 100%)">'
-        f'<h1 style="margin:0;font-size:28px;font-weight:300;letter-spacing:6px;color:#d4af37">{brand}</h1>'
+        f'<div style="max-width:900px;margin:0 auto;font-family:Arial,sans-serif;color:{c_ink};line-height:1.7">'
+        f'<div style="text-align:center;padding:30px 15px;background:linear-gradient(135deg,{c_from} 0%,{c_to} 100%)">'
+        f'<h1 style="margin:0;font-size:28px;font-weight:300;letter-spacing:6px;color:{c_accent}">{brand}</h1>'
         f'<p style="margin:8px 0 0;font-size:12px;color:#a0a0a0;letter-spacing:2px">{tagline}</p>'
         "</div>"
-        '<div style="background:#f8f9fa;padding:25px;text-align:center;border-bottom:2px solid #d4af37">'
+        f'<div style="background:{c_sect};padding:25px;text-align:center;border-bottom:2px solid {c_accent}">'
         f'<h2 style="margin:0;font-size:20px;color:#2d3436;font-weight:500">{safe_title}</h2>'
         "</div>"
         f"{body}"
@@ -2903,7 +2908,17 @@ def ensure_store_description_template(
     - English body missing only banner/footer → wrap (preserve assembly/spec copy)
     - Already good store template → unchanged
     """
-    profile = profile if profile is not None else _store_profile_or_none()
+    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+
+    base_profile = profile if profile is not None else _store_profile_or_none()
+    profile = resolve_effective_listing_profile(
+        base_profile,
+        title=title or "",
+        description=source_description or description or "",
+        attributes=attributes,
+        specs=specs,
+    )
+    tool_theme_active = profile is not base_profile
     desc = dedupe_store_description_headers(description or "", profile)
 
     # Specialized templates (arttoy_hype, auto_technical) emit their OWN complete
@@ -2928,11 +2943,13 @@ def ensure_store_description_template(
     has_shell = description_uses_store_template(desc, profile)
     has_cjk = description_contains_cjk(desc)
 
-    # Healthy English store template with real bullets — keep as-is.
-    if desc.strip() and has_shell and not has_cjk and not thin:
+    # Healthy English store template with real bullets — keep as-is unless a tool
+    # product on Main still carries the navy/gold furniture palette instead of tool chrome.
+    needs_tool_retheme = tool_theme_active and "#ff5722" not in desc.lower()
+    if desc.strip() and has_shell and not has_cjk and not thin and not needs_tool_retheme:
         return desc
 
-    needs_full_rebuild = (not desc.strip()) or has_cjk or thin
+    needs_full_rebuild = (not desc.strip()) or has_cjk or thin or needs_tool_retheme
 
     if needs_full_rebuild:
         rebuilt = ""

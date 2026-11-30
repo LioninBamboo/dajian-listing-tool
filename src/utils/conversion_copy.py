@@ -170,11 +170,13 @@ def build_conversion_feature_bullets(
 ) -> list[str]:
     """Return 4–6 conversion-focused English feature bullets."""
     from scripts.audit_fix_active_listings import extract_source_feature_bullets, strip_html_text
+    from src.services.auto_technical_prompt import is_tool_product
 
     attrs = dict(attributes or {})
     specs = dict(specs or {})
     aspects = dict(aspects or {})
     label = _product_label(title, aspects)
+    is_tool = is_tool_product(title or "", source_description or "", attributes=attrs, specs=specs)
     bullets: list[str] = []
     seen: set[str] = set()
 
@@ -228,19 +230,34 @@ def build_conversion_feature_bullets(
     weight_cap = _aspect_or_attr(aspects, attrs, specs, "Weight Capacity", "Maximum Weight Capacity", "Load Capacity")
 
     if material and len(bullets) < limit:
-        _add(
-            f"Finished in {_clean(material).lower()}, this {label} brings a polished look that pairs easily with modern or classic décor."
-        )
+        if is_tool:
+            _add(
+                f"Constructed from {_clean(material).lower()}, this {label} is built to handle demanding workshop and garage tasks."
+            )
+        else:
+            _add(
+                f"Finished in {_clean(material).lower()}, this {label} brings a polished look that pairs easily with modern or classic décor."
+            )
     if length and len(bullets) < limit:
         ln = re.search(r"(\d+(?:\.\d+)?)", length)
         if ln:
-            _add(
-                f"At about {ln.group(1)} inches long, it is sized to make a clear visual impact without overwhelming the room."
-            )
+            if is_tool:
+                _add(
+                    f"Sized at approximately {ln.group(1)} inches in overall length for practical leverage and clean workspace organization."
+                )
+            else:
+                _add(
+                    f"At about {ln.group(1)} inches long, it is sized to make a clear visual impact without overwhelming the room."
+                )
     if weight_cap and len(bullets) < limit:
-        _add(
-            f"Built for real daily use with a weight capacity of {_clean(weight_cap)}, so the family can sit and rely on it confidently."
-        )
+        if is_tool:
+            _add(
+                f"Rated up to {_clean(weight_cap)} to support heavy workshop loads and dependable everyday operation."
+            )
+        else:
+            _add(
+                f"Built for real daily use with a weight capacity of {_clean(weight_cap)}, so the family can sit and rely on it confidently."
+            )
     if assembly:
         al = assembly.lower()
         if al.startswith("no") and len(bullets) < limit:
@@ -251,7 +268,7 @@ def build_conversion_feature_bullets(
             _add(
                 "Assembly stays approachable for most DIYers with included hardware and step-by-step guidance."
             )
-    if color and len(bullets) < limit:
+    if color and len(bullets) < limit and not is_tool:
         _add(
             f"The {_clean(color).lower()} finish coordinates with popular palettes so styling the space feels effortless."
         )
@@ -260,22 +277,31 @@ def build_conversion_feature_bullets(
     title_l = (title or "").lower()
     if "storage" in title_l and len(bullets) < limit:
         _add("Integrated storage options help hide clutter while keeping frequently used items within reach.")
-    if any(k in title_l for k in ("ottoman", "bench", "seat")) and len(bullets) < limit:
+    if any(k in title_l for k in ("ottoman", "bench", "seat")) and len(bullets) < limit and not is_tool:
         _add(
             f"Comfortable seating height makes this {label} practical for putting on shoes, hosting guests, or adding extra perches."
         )
     if any(k in title_l for k in ("mirror", "vanity")) and len(bullets) < limit:
         _add("A clean reflective surface supports daily routines and brightens the wall it hangs or stands against.")
-    if any(k in title_l for k in ("table", "desk", "nightstand", "end table")) and len(bullets) < limit:
+    if any(k in title_l for k in ("table", "desk", "nightstand", "end table")) and len(bullets) < limit and not is_tool:
         _add("A stable surface is ready for lamps, books, devices, and décor without looking bulky.")
 
     # Guarantee minimum 4 solid bullets
-    fallbacks = [
-        f"Designed as a high-utility {label} that improves how the room looks and works every day.",
-        "Clean lines and balanced proportions help the piece photograph well and blend into real homes—not just showrooms.",
-        "Practical details reduce daily friction so you get more value from the purchase long after unboxing.",
-        "Pairs with AquaVerve’s focus on premium home furnishings: style you notice, function you use.",
-    ]
+    fallbacks = (
+        [
+            f"Engineered as a practical {label} suited for garage, shop, and jobsite workflows.",
+            "Clean layout and straightforward operation help reduce setup time and keep your workspace efficient.",
+            "Built for repeatable everyday reliability—ready to go to work right out of the box.",
+            "Backed by AquaVerve’s commitment to dependable hardware and clear, accurate specifications.",
+        ]
+        if is_tool
+        else [
+            f"Designed as a high-utility {label} that improves how the room looks and works every day.",
+            "Clean lines and balanced proportions help the piece photograph well and blend into real homes—not just showrooms.",
+            "Practical details reduce daily friction so you get more value from the purchase long after unboxing.",
+            "Pairs with AquaVerve’s focus on premium home furnishings: style you notice, function you use.",
+        ]
+    )
     for fb in fallbacks:
         if len(bullets) >= max(4, min(limit, 6)):
             break

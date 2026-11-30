@@ -23,6 +23,7 @@ furniture optimizer so downstream publish is unchanged:
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 import re
@@ -31,17 +32,47 @@ from typing import Any, Dict, Mapping, Optional
 AUTO_MODE_FITMENT = "fitment"
 AUTO_MODE_TOOL = "tool"
 
-# Garage / workshop TOOL signals. A hit here (with no vehicle-fitment data)
-# routes to tool mode. Kept tight to avoid stealing genuine parts — e.g. a
-# "running board" is a part, not a board; "jack stand" / "floor jack" are tools.
+TOOL_TAGLINE = "WORKSHOP · GARAGE · TOOLS & EQUIPMENT"
+TOOL_THEME_PALETTE: Dict[str, str] = {
+    "brand_tagline": TOOL_TAGLINE,
+    "theme_banner_from": "#14161a",
+    "theme_banner_to": "#2b2f33",
+    "theme_accent": "#ff5722",
+    "theme_ink": "#14161a",
+    "theme_section_bg": "#f4f5f6",
+    "theme_perfectfor_bg": "#fff3ef",
+}
+
+# Garage / workshop TOOL signals. Specific multi-word tool nouns come first so
+# items like "router table" or "mechanic stool" beat generic furniture exclusions.
 _TOOL_SIGNALS = (
     "floor jack", "hydraulic jack", "bottle jack", "scissor jack", "jack stand",
     "impact wrench", "impact driver", "torque wrench", "socket set", "socket wrench",
     "ratchet", "breaker bar", "wrench set", "spanner", "pliers", "screwdriver set",
     "drill", "grinder", "polisher", "pressure washer", "air compressor",
-    "creeper", "car ramp", "service ramp", "engine hoist", "engine stand",
-    "oil filter wrench", "obd", "code reader", "scan tool", "multimeter",
-    "tire inflator", "lug wrench", "torque multiplier", "tool kit", "tool set",
+    "creeper", "mechanic stool", "car ramp", "service ramp", "engine hoist", "engine stand",
+    "oil filter wrench", "oil extractor", "fluid extractor", "obd", "code reader",
+    "scan tool", "multimeter", "tire inflator", "lug wrench", "torque multiplier",
+    "tool kit", "tool set", "tool chest", "tool box", "toolbox", "tool cabinet",
+    "tool cart", "router table", "router lift", "table saw", "miter saw",
+    "shop press", "bolt cutter", "wire cutter", "hedge trimmer", "chainsaw",
+    "leaf blower", "log splitter", "drum lifter", "hand truck", "movers dolly",
+    "furniture dolly", "workbench", "work bench", "support pole", "3rd hand",
+    "tire rack", "garage storage rack", "overhead garage storage", "pegboard",
+    "welder", "welding", "jerry can", "jerry fuel can", "backwash hose", "lay flat hose",
+)
+
+# Furniture / decor / outdoor living items that must stay on the classic furniture
+# template unless an explicit workshop-tool phrase above was matched first.
+_NON_TOOL_HOME_SIGNALS = (
+    "dining table", "coffee table", "console table", "end table", "side table",
+    "nightstand", "sofa", "couch", "loveseat", "sectional", "recliner",
+    "armchair", "dining chair", "accent chair", "rocking chair", "porch rocker",
+    "bookshelf", "bookcase", "mirror", "ottoman", "bar stool", "vanity",
+    "bed frame", "bunk bed", "loft bed", "daybed", "tv stand", "sideboard",
+    "dresser", "wardrobe", "kitchen island", "greenhouse", "party tent",
+    "gazebo", "charcoal grill", "griddle", "dutch oven", "pitching machine",
+    "ceiling fan", "chandelier", "pendant lamp", "luggage", "suitcase",
 )
 
 # Vehicle-PART signals — presence routes to fitment mode even without structured
@@ -58,6 +89,88 @@ _PART_SIGNALS = (
     "lift support", "tailgate", "window regulator", "door handle", "wiper",
     "cv axle", "differential", "transmission mount", "engine mount",
 )
+
+
+def _haystack_from_source(
+    title: Any,
+    description: Any = "",
+    aspects: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+) -> str:
+    hay = f"{title or ''} {description or ''}".lower()
+    for mapping in (aspects or {}, specs or {}):
+        for key, vals in mapping.items():
+            hay += " " + str(key).lower() + " "
+            if isinstance(vals, (list, tuple)):
+                hay += " ".join(str(v).lower() for v in vals)
+            else:
+                hay += str(vals).lower()
+    return hay
+
+
+def _phrase_match(haystack: str, phrases: tuple[str, ...]) -> Optional[str]:
+    for term in phrases:
+        pattern = r"(?<!\w)" + r"\s+".join(re.escape(w) for w in term.split()) + r"(?!\w)"
+        if re.search(pattern, haystack):
+            return term
+    return None
+
+
+def is_tool_product(
+    title: Any,
+    description: Any = "",
+    attributes: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    category_name: Any = "",
+) -> bool:
+    """True when a catalog item is a workshop/garage tool (not a vehicle part or furniture).
+
+    Routes by product semantics rather than SKU prefix so W465 furniture/patio
+    items (grills, greenhouses, porch rockers) stay on the furniture template
+    while genuine tools on Main use the Aqua industrial tool theme.
+    """
+    title_low = str(title or "").lower()
+    hay = _haystack_from_source(title_low, description, attributes, specs)
+    if category_name:
+        hay = f"{hay} {str(category_name).lower()}"
+
+    if _phrase_match(title_low, _TOOL_SIGNALS):
+        return not bool(_phrase_match(title_low, _PART_SIGNALS))
+
+    if _phrase_match(title_low, _NON_TOOL_HOME_SIGNALS):
+        return False
+
+    has_tool = bool(_phrase_match(hay, _TOOL_SIGNALS))
+    has_part = bool(_phrase_match(hay, _PART_SIGNALS))
+    return has_tool and not has_part
+
+
+def resolve_effective_listing_profile(
+    profile: Any,
+    *,
+    title: Any = "",
+    description: Any = "",
+    attributes: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    category_name: Any = "",
+) -> Any:
+    """Apply the Aqua industrial tool theme when Main lists a tool product."""
+    if profile is None:
+        return profile
+    style = str(getattr(profile, "template_style", "furniture_classic") or "furniture_classic")
+    if style != "furniture_classic":
+        return profile
+    if not is_tool_product(
+        title,
+        description,
+        attributes=attributes,
+        specs=specs,
+        category_name=category_name,
+    ):
+        return profile
+    if dataclasses.is_dataclass(profile):
+        return dataclasses.replace(profile, **TOOL_THEME_PALETTE)
+    return profile
 
 
 def detect_auto_mode(
@@ -83,17 +196,7 @@ def detect_auto_mode(
         if isinstance(compatibility, (list, tuple)) and entries:
             return AUTO_MODE_FITMENT
 
-    hay = f"{title or ''} {description or ''}".lower()
-    for key, vals in (aspects or {}).items():
-        hay += " " + str(key).lower() + " "
-        if isinstance(vals, (list, tuple)):
-            hay += " ".join(str(v).lower() for v in vals)
-        else:
-            hay += str(vals).lower()
-
-    has_tool = any(sig in hay for sig in _TOOL_SIGNALS)
-    has_part = any(sig in hay for sig in _PART_SIGNALS)
-    if has_tool and not has_part:
+    if is_tool_product(title, description, attributes=aspects):
         return AUTO_MODE_TOOL
     return AUTO_MODE_FITMENT
 

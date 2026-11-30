@@ -204,3 +204,85 @@ class TestFinalize:
         )
         assert out["mode"] == AUTO_MODE_TOOL
         assert out["features"] == []
+
+
+class TestMainStoreToolTheme:
+    def test_is_tool_product_routes_by_semantics_not_sku_prefix(self):
+        from src.services.auto_technical_prompt import is_tool_product
+
+        assert is_tool_product("Electric Benchtop Router Table Wood Working Tool") is True
+        assert is_tool_product("40 Inch Foldable Z-Creeper Mechanic Garage Creeper Seat") is True
+        assert is_tool_product('18" Heavy-Duty Medium Bolt Cutter') is True
+
+        # Non-tool items (even under W465* supplier prefix) stay furniture/patio.
+        assert is_tool_product("Wooden Porch Rocker Rocking Chair") is False
+        assert is_tool_product("Heavy Duty Outdoor Charcoal Grill BBQ") is False
+        assert is_tool_product("Walk-in Polycarbonate Garden Greenhouse") is False
+        assert is_tool_product("Modern Solid Wood Dining Table for 6") is False
+
+    def test_resolve_effective_listing_profile_applies_aqua_tool_palette(self):
+        from src.services.auto_technical_prompt import (
+            TOOL_TAGLINE,
+            TOOL_THEME_PALETTE,
+            resolve_effective_listing_profile,
+        )
+
+        main_profile = StoreProfile()
+        tool_prof = resolve_effective_listing_profile(
+            main_profile,
+            title='18" Heavy-Duty Medium Bolt Cutter',
+        )
+        assert tool_prof is not main_profile
+        assert tool_prof.brand_name == "AquaVerve"
+        assert tool_prof.brand_tagline == TOOL_TAGLINE
+        assert tool_prof.theme_banner_from == TOOL_THEME_PALETTE["theme_banner_from"]
+        assert tool_prof.theme_accent == "#ff5722"
+
+        furn_prof = resolve_effective_listing_profile(
+            main_profile,
+            title="Modern Solid Wood Dining Table",
+        )
+        assert furn_prof is main_profile
+        assert furn_prof.theme_banner_from == "#0d1b2a"
+        assert furn_prof.theme_accent == "#d4af37"
+
+    def test_ensure_store_description_template_rethemes_navy_tool_draft_to_aqua_orange(self):
+        from src.services.auto_technical_prompt import TOOL_TAGLINE
+        from src.utils.listing_quality_gate import (
+            build_store_description_shell,
+            ensure_store_description_template,
+        )
+
+        main_profile = StoreProfile()
+        stale_navy_html = build_store_description_shell(
+            title='18" Heavy-Duty Medium Bolt Cutter',
+            body_html='<h2>KEY FEATURES</h2><ul><li>Hardened chrome molybdenum steel jaws cut up to 1/4" rods.</li></ul>',
+            profile=main_profile,
+        )
+        assert "#0d1b2a" in stale_navy_html and "#d4af37" in stale_navy_html
+
+        rethemed = ensure_store_description_template(
+            stale_navy_html,
+            title='18" Heavy-Duty Medium Bolt Cutter',
+            source_description="Hardened jaws cut steel bolts cleanly. Ergonomic non-slip grips.",
+            attributes={"Material": ["Steel"]},
+            specs={"Overall Length": "18 in"},
+            aspects={"Type": ["Bolt Cutter"]},
+            profile=main_profile,
+        )
+        assert "AQUAVERVE" in rethemed
+        assert "WORKSHOP" in rethemed and "TOOLS" in rethemed
+        assert "#14161a" in rethemed and "#ff5722" in rethemed
+        assert "#d4af37" not in rethemed
+
+        kept_furniture = ensure_store_description_template(
+            build_store_description_shell(
+                title="Modern Solid Wood Dining Table",
+                body_html="<h2>KEY FEATURES</h2><ul><li>Solid oak tabletop seats 6 guests comfortably.</li></ul>",
+                profile=main_profile,
+            ),
+            title="Modern Solid Wood Dining Table",
+            profile=main_profile,
+        )
+        assert "#0d1b2a" in kept_furniture and "#d4af37" in kept_furniture
+        assert "#ff5722" not in kept_furniture
