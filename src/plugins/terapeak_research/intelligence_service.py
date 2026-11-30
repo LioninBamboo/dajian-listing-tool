@@ -283,8 +283,8 @@ class IntelligenceService:
         # build a transparent Browse-only demand proxy instead of pretending
         # we have real STR.
         try:
-            from .trend_discovery import TrendDiscovery
-            est_str = TrendDiscovery.get_estimated_str(keyword)
+            from .trend_discovery import MarketTrendDiscovery
+            est_str = MarketTrendDiscovery.get_estimated_str(keyword)
         except Exception:
             est_str = None
         demand = compute_demand_signal(
@@ -844,8 +844,8 @@ class IntelligenceService:
             est_str = None
             if seller_str is None:
                 try:
-                    from .trend_discovery import TrendDiscovery
-                    est_str = TrendDiscovery.get_estimated_str(search_keywords)
+                    from .trend_discovery import MarketTrendDiscovery
+                    est_str = MarketTrendDiscovery.get_estimated_str(search_keywords)
                 except Exception:
                     est_str = None
             score = self._calculate_opportunity_score(

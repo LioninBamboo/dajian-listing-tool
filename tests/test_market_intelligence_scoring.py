@@ -1588,6 +1588,46 @@ class TestF30CategorySlicedTrend:
         assert len(snaps) == 1
         assert snaps[0]["by_category"][0]["category"] == "sofa"
 
+    def test_intelligence_service_uses_market_trend_discovery_est_str(self, monkeypatch):
+        from src.plugins.terapeak_research.intelligence_service import IntelligenceService
+        from src.plugins.terapeak_research.trend_discovery import MarketTrendDiscovery
+
+        calls = []
+        original = MarketTrendDiscovery.get_estimated_str
+
+        def tracked(cls, keyword, category=None):
+            calls.append(keyword)
+            return original(keyword, category)
+
+        monkeypatch.setattr(MarketTrendDiscovery, "get_estimated_str", classmethod(tracked))
+        svc = IntelligenceService()
+        monkeypatch.setattr(
+            svc.terapeak,
+            "search_products_with_total",
+            lambda **kwargs: {
+                "items": [{"price": p} for p in (180, 190, 200, 210, 220, 230, 240, 250)],
+                "total": 120,
+            },
+        )
+        monkeypatch.setattr(
+            svc,
+            "_get_local_inventory",
+            lambda: [{
+                "sku": "MI-TEST-1",
+                "title": "Modern Velvet Sofa Couch",
+                "total_cost": 110.0,
+                "url": "",
+                "status": "READY",
+                "image_url": "",
+                "images": [],
+            }],
+        )
+        monkeypatch.setattr(svc, "_load_mi_blacklist", lambda: set())
+        opps = svc.auto_discover_opportunities(min_margin=0.10, max_results=5)
+        assert len(opps) == 1
+        assert len(calls) >= 2
+        assert opps[0]["opportunity_score"] >= 50
+
 
 
 
