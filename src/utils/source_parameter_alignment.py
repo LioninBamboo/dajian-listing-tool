@@ -434,10 +434,21 @@ def find_source_parameter_mismatches(
         "Fabric Type",
     )
     # GIGA sometimes emits the generic material as Leather while the more
-    # specific upholstery field and variant identify PU/Faux Leather.  Prefer
-    # that specific source evidence so the QC gate does not force a genuine
+    # specific upholstery field, Material attribute or title identify PU/Faux Leather.
+    # Prefer that specific source evidence so the QC gate does not force a genuine
     # leather claim back onto the listing.
-    if (
+    source_is_faux = (
+        (specific_upholstery and any(token in specific_upholstery.casefold() for token in ("faux", "pu")))
+        or any(token in str(attributes.get("Material", "")).casefold() for token in ("faux", "pu"))
+        or bool(re.search(r"\b(?:pu|faux|synthetic)\s+leather\b", source_title, re.IGNORECASE))
+    )
+    if source_is_faux:
+        source_material = re.sub(
+            r"(?i)\b((?:faux|pu|synthetic|imitation|vegan|artificial)[\s-]+)?(?:(?:genuine|real|oil\s+waxed|bonded)\s+)?leather\b",
+            lambda m: m.group(0) if m.group(1) else "Faux Leather",
+            source_material,
+        )
+    elif (
         source_material.casefold() in {"leather", "genuine leather"}
         and specific_upholstery
         and any(token in specific_upholstery.casefold() for token in ("faux", "pu"))

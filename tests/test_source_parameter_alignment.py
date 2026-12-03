@@ -666,3 +666,51 @@ class TestAddedEdgeCasesRound2:
         assert row.get("needs_human") is True
         assert row.get("expected") is None
         assert row.get("reason") == "selection_only_value_not_allowed"
+
+
+class TestFauxAndPuLeatherNoDoublePrefix:
+    """Regression tests for B2766P488714 / W1151P454885 / N753P503257B."""
+
+    def test_faux_leather_not_doubled(self):
+        assert (
+            _material_row(
+                {"Main Material": "Faux Leather", "Upholstery Material": "Faux Leather"},
+                {"Material": ["Faux Leather"]},
+                material_aspect=None,
+                aspect_metadata_available=True,
+            )
+            is None
+        )
+
+    def test_pu_leather_combo_not_corrupted_to_pufaux(self):
+        assert (
+            _material_row(
+                {"Main Material": "Metal,PU Leather", "Upholstery Material": "PU Leather"},
+                {"Material": ["Metal,PU Leather"]},
+                material_aspect=None,
+                aspect_metadata_available=True,
+            )
+            is None
+        )
+        assert (
+            _material_row(
+                {
+                    "Main Material": "Foam,PU Leather,Rubber Wood",
+                    "Upholstery Material": "PU Leather",
+                },
+                {"Material": ["Foam,PU Leather,Rubber Wood"]},
+                material_aspect=None,
+                aspect_metadata_available=True,
+            )
+            is None
+        )
+
+    def test_generic_leather_still_normalized_to_faux_when_source_is_faux(self):
+        row = _material_row(
+            {"Main Material": "Leather", "Upholstery Material": "PU Leather"},
+            {"Material": ["Leather"]},
+            material_aspect=None,
+            aspect_metadata_available=True,
+        )
+        assert row is not None
+        assert row["expected"] == ["Faux Leather"]

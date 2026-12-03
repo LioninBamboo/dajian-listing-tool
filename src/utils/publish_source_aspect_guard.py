@@ -195,11 +195,19 @@ def _phrase_in_source(phrase: str, source_text: str) -> bool:
     )
 
 
+_FEATURE_VALUE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "foldable": ("folding", "collapsible", "fold-up", "fold up"),
+}
+
+
 def value_supported_by_source(value: str, source_text: str) -> bool:
     text = str(value or "").strip()
     if not text:
         return False
-    return _phrase_in_source(text, source_text)
+    if _phrase_in_source(text, source_text):
+        return True
+    synonyms = _FEATURE_VALUE_SYNONYMS.get(text.lower(), ())
+    return any(_phrase_in_source(syn, source_text) for syn in synonyms)
 
 
 def is_skipped_aspect(name: str) -> bool:
@@ -1301,10 +1309,19 @@ def guard_unsourced_aspects(
 
     for name in (expected_values_by_name or {}):
         name_key = _normalize_aspect_key(name)
+        expected = _expected_for(name)
+        if not expected:
+            continue
+        if name_key == "features" and expected.lower() == "foldable":
+            existing_key = _find_aspect_key(aspects, name) or name
+            cur_vals = _aspect_values(aspects.get(existing_key))
+            if not any(v.strip().lower() == "foldable" for v in cur_vals):
+                aspects[existing_key] = cur_vals + [expected]
+                _emit(log, f"[ASPECT_GATE] {sku} {existing_key}={expected}".strip())
+            continue
         if _block_autofill(name_key):
             continue
-        expected = _expected_for(name)
-        if expected and not _first_aspect_text_ci(aspects, name):
+        if not _first_aspect_text_ci(aspects, name):
             aspects[name] = [expected]
             _emit(log, f"[ASPECT_GATE] {sku} {name}={expected}".strip())
 
