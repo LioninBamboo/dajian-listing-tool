@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect newest in-stock GIGA catalog SKUs via DaJian Open API into COLLECTED."""
+"""Collect newest in-stock GIGA outdoor/garden/pet SKUs via DaJian Open API for GrovePop."""
 
 from __future__ import annotations
 
@@ -28,51 +28,31 @@ from src.clients.dajian_client import (  # noqa: E402
     extract_product_video_urls,
     resolve_supplier_unit_prices,
 )
-from src.services.auto_technical_prompt import _PART_SIGNALS, _phrase_match  # noqa: E402
 from src.utils.copy_skip_gate import evaluate_copy_skip, seller_is_blacklisted  # noqa: E402
 from src.utils.report_images import normalize_image_list  # noqa: E402
 from src.utils.title_sanitizer import strip_supplier_brand_prefix  # noqa: E402
 
-_VEHICLE_PART_SIGNALS = tuple(x for x in _PART_SIGNALS if x != "mirror")
-
-_TOOL_CANDIDATE_RE = re.compile(
-    r"\b(?:farm\s+jack|floor\s+jack|bottle\s+jack|transmission\s+jack|pallet\s+jack|"
-    r"scissor\s+jack|shop\s+press|hydraulic\s+press|engine\s+stand|engine\s+hoist|"
-    r"shop\s+crane|gantry\s+crane|creeper|pipe\s+bender|tube\s+bender|sandblaster|"
-    r"sand\s+blaster|saw\s*horse|router\s+table|router\s+lift|miter\s+saw\s+stand|"
-    r"table\s+saw\s+stand|tool\s+chest|tool\s+cabinet|tool\s+cart|workbench|work\s+bench|"
-    r"welding\s+table|welding\s+cart|air\s+compressor|torque\s+wrench|impact\s+wrench|"
-    r"bolt\s+cutter|bead\s+breaker|spring\s+compressor|drum\s+dolly|moving\s+dolly|"
-    r"hose\s+crimper|hydraulic\s+pump|winch|chain\s+hoist|anvil|bench\s+vise|"
-    r"drill\s+press|bandsaw|band\s+saw|tile\s+cutter|rebar\s+bender|sheet\s+metal|"
-    r"parts\s+washer|oil\s+drain|waste\s+oil)\b",
+_GROVEPOP_NICHE_RE = re.compile(
+    r"\b(?:outdoor|garden|patio|yard|lawn|planter|flower\s+pot|raised\s+bed|"
+    r"fence|gazebo|pergola|greenhouse|grill|bbq|barbecue|hammock|hose\s+reel|"
+    r"sprayer|leaf\s+blower|mower|wheelbarrow|wagon\s+cart|storage\s+shed|"
+    r"dog|puppy|cat|pet|kennel|crate|birdbath|composter|fire\s+pit|"
+    r"porch|deck\s+box|awning|trellis)\b",
     re.IGNORECASE,
 )
-
-_NON_TOOL_NOISE_RE = re.compile(
-    r"\b(?:sofa|couch|loveseat|vanity|nightstand|bed\s+frame|bunk\s+bed|"
-    r"dining\s+chair|patio\s+chair|cat\s+tree|dog\s+crate)\b",
+_GROVEPOP_EXCLUDE_RE = re.compile(
+    r"\b(?:running\s+board|trailer\s+hitch|bumper|fender|caliper|headlight|"
+    r"tail\s+light|torque\s+wrench|impact\s+wrench|socket\s+set|brake|exhaust|"
+    r"radiator|intercooler|bolt\s+cutter|router\s+lift)\b",
     re.IGNORECASE,
 )
 
 
-def _is_tool_candidate(title: str = "", category_path: str = "", description: str = "") -> bool:
-    if _is_vehicle_only_item(title=title, category_path=category_path, description=description):
-        return False
+def _is_grovepop_candidate(title: str, category_path: str = "", description: str = "") -> bool:
     blob = f"{title} {category_path}"
-    if _NON_TOOL_NOISE_RE.search(blob):
+    if _GROVEPOP_EXCLUDE_RE.search(f"{blob} {description}"):
         return False
-    return bool(_TOOL_CANDIDATE_RE.search(blob))
-
-
-def _is_vehicle_only_item(title: str = "", category_path: str = "", description: str = "") -> bool:
-    low_cat = str(category_path or "").lower()
-    if any(k in low_cat for k in ("automotive", "motorcycle", "vehicle parts", "car & truck")):
-        return True
-    low_title = str(title or "").lower()
-    if _phrase_match(low_title, _VEHICLE_PART_SIGNALS):
-        return True
-    return False
+    return bool(_GROVEPOP_NICHE_RE.search(blob))
 
 
 def _build_description(detail: dict) -> str:
@@ -105,8 +85,7 @@ def collect_new_arrivals(
     *,
     limit: int = 10,
     min_stock: int = 5,
-    pages: int = 8,
-    mode: str = "all",
+    pages: int = 12,
     dry_run: bool = False,
 ) -> list[str]:
     key = os.getenv("DAJIAN_API_KEY", "").strip()
@@ -124,12 +103,10 @@ def collect_new_arrivals(
             if r[0]
         }
 
-        page_size = 500 if mode == "tool" else 100
-        effective_pages = max(1, pages if (mode != "tool" or pages != 8) else 20)
         candidates: list[str] = []
         seen: set[str] = set()
-        for page in range(1, effective_pages + 1):
-            recs = dj.get_product_list(page=page, page_size=page_size, sort=4)
+        for page in range(1, max(1, pages) + 1):
+            recs = dj.get_product_list(page=page, page_size=100, sort=4)
             if not recs:
                 break
             for rec in recs:
@@ -137,14 +114,11 @@ def collect_new_arrivals(
                 title = str((rec or {}).get("productName") or "")
                 if not sku or sku in existing_skus or sku in seen or seller_is_blacklisted(sku):
                     continue
-                if mode == "tool":
-                    if not _is_tool_candidate(title=title):
-                        continue
-                elif _is_vehicle_only_item(title=title):
+                if not _is_grovepop_candidate(title):
                     continue
                 seen.add(sku)
                 candidates.append(sku)
-            if len(candidates) >= limit * 10:
+            if len(candidates) >= limit * 8:
                 break
 
         collected: list[str] = []
@@ -170,18 +144,10 @@ def collect_new_arrivals(
                     continue
                 raw_title = str(detail.get("productName") or "").strip()
                 clean_title, _, _ = strip_supplier_brand_prefix(raw_title)
-                if not clean_title or (
-                    not _is_tool_candidate(
-                        title=clean_title,
-                        category_path=str(detail.get("categoryPath") or ""),
-                        description=str(detail.get("description") or ""),
-                    )
-                    if mode == "tool"
-                    else _is_vehicle_only_item(
-                        title=clean_title,
-                        category_path=str(detail.get("categoryPath") or ""),
-                        description=str(detail.get("description") or ""),
-                    )
+                if not clean_title or not _is_grovepop_candidate(
+                    clean_title,
+                    str(detail.get("categoryPath") or ""),
+                    str(detail.get("description") or ""),
                 ):
                     continue
 
@@ -215,7 +181,7 @@ def collect_new_arrivals(
                         attrs[k_attr] = v
 
                 specs = {
-                    "source": "giga_api_new_arrivals",
+                    "source": "giga_api_grovepop_arrivals",
                     "giga_first_arrival": detail.get("firstArrivalDate") or "",
                     "Package Length (in.)": _extract_unit_val(detail.get("length")),
                     "Package Width (in.)": _extract_unit_val(detail.get("width")),
@@ -263,7 +229,7 @@ def collect_new_arrivals(
                             json.dumps(attrs, ensure_ascii=False),
                             json.dumps(specs, ensure_ascii=False),
                             json.dumps({"supplier_price": unit_cost, "list_price": unit_prices.get("list_price")}, ensure_ascii=False),
-                            json.dumps([f"Collected via GIGA API at {now_iso}"], ensure_ascii=False),
+                            json.dumps([f"Collected via GrovePop GIGA API at {now_iso}"], ensure_ascii=False),
                             now_iso,
                             now_iso,
                         ),
@@ -278,18 +244,16 @@ def collect_new_arrivals(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Collect new GIGA arrivals via Open API")
+    parser = argparse.ArgumentParser(description="Collect new GrovePop outdoor/garden GIGA arrivals via Open API")
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--min-stock", type=int, default=5)
-    parser.add_argument("--pages", type=int, default=8)
-    parser.add_argument("--mode", choices=("all", "tool"), default="all")
+    parser.add_argument("--pages", type=int, default=12)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     skus = collect_new_arrivals(
         limit=args.limit,
         min_stock=args.min_stock,
         pages=args.pages,
-        mode=args.mode,
         dry_run=args.dry_run,
     )
     print(",".join(skus))
