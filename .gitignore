@@ -221,3 +221,4 @@ full_flow_output*.txt
 config/store_profile.local.yaml
 # Local operator state; may contain temporary per-SKU restock holds.
 /config/inventory_restock_holds.json
+/config/reprice_hold_skus.txt

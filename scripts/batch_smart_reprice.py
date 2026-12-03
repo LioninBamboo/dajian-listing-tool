@@ -1305,6 +1305,33 @@ def research_sku_market(market_client, product: dict, cache: dict) -> dict:
     return best or {'reliable': False, 'unreliable_reason': 'no_market_data'}
 
 
+MANUAL_HOLD_FILE_ENV = 'REPRICE_HOLD_FILE'
+
+
+def manual_hold_path() -> Path:
+    override = os.environ.get(MANUAL_HOLD_FILE_ENV)
+    return Path(override) if override else PROJECT_ROOT / 'config' / 'reprice_hold_skus.txt'
+
+
+def load_manual_hold_skus(path: Path | None = None) -> set[str]:
+    """SKUs an operator froze out of repricing (one per line, '#' comments).
+
+    Missing file means no holds. Held SKUs are dropped before market research,
+    so neither the full run, a resume run nor the CRO queue can move them.
+    """
+    path = path or manual_hold_path()
+    try:
+        text = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return set()
+    held: set[str] = set()
+    for line in text.splitlines():
+        sku = line.split('#', 1)[0].strip()
+        if sku:
+            held.add(normalize_sku(sku) or sku)
+    return held
+
+
 def _catalog_checkpoint_enabled(only_skus: set | None, from_cro_queue: bool) -> bool:
     """Resume checkpoint belongs to the full-catalog run, not scoped CRO/only_skus jobs."""
     return only_skus is None and not from_cro_queue
@@ -1346,6 +1373,19 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
 
     products = get_published_products()
     log.info(f"Loaded {len(products)} PUBLISHED products with cost data")
+    manual_hold = load_manual_hold_skus()
+    manual_held_skus: list[str] = []
+    if manual_hold:
+        kept = []
+        for p in products:
+            if (normalize_sku(p.get('sku')) or p.get('sku')) in manual_hold:
+                manual_held_skus.append(p.get('sku'))
+            else:
+                kept.append(p)
+        products = kept
+        log.info(
+            f"Manual hold ({manual_hold_path()}): {len(manual_held_skus)} SKU(s) excluded"
+        )
     if only_skus is not None:
         wanted = {str(sku) for sku in only_skus}
         products = [p for p in products if str(p.get("sku") or "") in wanted]
@@ -1789,6 +1829,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'price_down': price_down,
             'no_change': no_change,
             'held_recent_sale': held_recent_sale,
+            'held_manual': len(manual_held_skus),
             'no_market_data': no_market,
             'held_low_confidence': held_low_confidence,
             'errors': errors,
@@ -1797,6 +1838,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'market_sources': dict(source_counts),
         },
         'cooldown': cooldown_meta,
+        'manual_held_skus': manual_held_skus,
         'market_research': market_cache,
         'market_by_sku': market_by_sku,
         'results': results,
