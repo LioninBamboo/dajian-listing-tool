@@ -1103,6 +1103,9 @@ MIN_RELIABLE_SAMPLE_SIZE = int(os.getenv('REPRICE_MIN_MARKET_SAMPLE', '5') or 5)
 # Browse results priced below this share of our landed cost are treated as
 # accessories / parts (jack pads for a floor jack), not comparable products.
 COMPARABLE_MIN_PRICE_RATIO = 0.4
+# A market avg this many times our landed cost means the search matched a
+# bigger / different product, not our comparables.
+MAX_MARKET_TO_COST_RATIO = float(os.getenv('REPRICE_MAX_MARKET_TO_COST_RATIO', '4') or 4)
 
 _KEYWORD_NOISE = {
     'a', 'an', 'and', 'the', 'of', 'in', 'on', 'to', 'or', 'by', 'at', 'as', 'w',
@@ -1174,6 +1177,7 @@ def extract_title_keywords(title: str) -> dict:
     first clause ("3-Ton Floor Jack ...", "5-Drawer Rolling Tool Chest").
     """
     raw = (title or '').replace('\u201d', '"').replace('\u2033', '"').replace('\u2019', "'")
+    raw = re.sub(r'(\d),(\d{3})\b', r'\1\2', raw)  # "5,000 lb" → "5000 lb"
     raw = re.sub(r'\b\d+-in-\d+\b', ' ', raw, flags=re.IGNORECASE)  # "3-in-1" is not a size
     raw = re.sub(r'(\d)\s*"', r'\1 inch ', raw)
     raw = re.sub(r"(\d)\s*'", r'\1 ft ', raw)
@@ -1259,6 +1263,9 @@ def assess_market_reliability(mkt: dict, total_cost: float,
         return False, f'low_sample({sample}<{min_sample})'
     if total_cost and avg < float(total_cost):
         return False, f'market_avg_below_cost({avg:.2f}<{float(total_cost):.2f})'
+    if total_cost and avg > float(total_cost) * MAX_MARKET_TO_COST_RATIO:
+        # e.g. "21 inch tool box" matching full rolling cabinets ($719 vs $80 cost)
+        return False, f'market_avg_far_above_cost({avg:.2f}>{MAX_MARKET_TO_COST_RATIO:g}x{float(total_cost):.2f})'
     return True, None
 
 

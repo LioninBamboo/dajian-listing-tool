@@ -60,6 +60,12 @@ def test_keyword_handles_fractions_and_ignores_3_in_1(reprice):
     assert "wet dry vacuum" in vac
 
 
+def test_keyword_keeps_thousands_separator_numbers_whole(reprice):
+    kw = _kw(reprice, "RV Scissor Jack Set 5,000 lb Capacity - 4 Pack")[0]
+    assert kw.startswith("5000 lb")
+    assert "000 lb" not in kw.replace("5000 lb", "")
+
+
 def test_keyword_ignores_accessory_sizes_after_head_clause(reprice):
     kw = _kw(reprice, "Forged Tow Chain with 8 Inch J Hook & Grab Hook - Grade 70")[0]
     assert kw == "forged tow chain"
@@ -91,6 +97,7 @@ def test_keyword_falls_back_to_category_preset_when_title_empty(reprice, monkeyp
         ({"avg_price": 168.85, "sample_size": 4}, 97.25, False, "low_sample"),
         ({"avg_price": 58.52, "sample_size": 40}, 130.93, False, "market_avg_below_cost"),
         ({"avg_price": 0, "sample_size": 0}, 50.0, False, "no_market_data"),
+        ({"avg_price": 718.88, "sample_size": 70}, 80.97, False, "market_avg_far_above_cost"),
         ({"avg_price": 210.0, "sample_size": 5}, 130.93, True, None),
     ],
 )
