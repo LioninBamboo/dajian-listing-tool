@@ -183,6 +183,11 @@ def get_smtp_attempts(email: str) -> List[Tuple[str, str, int, bool, bool]]:
     primary = detect_provider(email)
     attempts = list(SMTP_PROVIDERS.get(primary, []))
 
+    # Other providers only make sense when the sender account lives there too;
+    # a 163 password never authenticates at Gmail/QQ/Outlook. Opt-in only.
+    if os.getenv("SMTP_TRY_OTHER_PROVIDERS", "0").strip().lower() not in {"1", "true", "yes"}:
+        return attempts
+
     # 追加其他提供商（去重）
     seen_hosts = {(a[1], a[2]) for a in attempts}
     for provider_key, configs in SMTP_PROVIDERS.items():
@@ -194,6 +199,17 @@ def get_smtp_attempts(email: str) -> List[Tuple[str, str, int, bool, bool]]:
                 seen_hosts.add((cfg[1], cfg[2]))
 
     return attempts
+
+
+def _smtp_retry_backoff() -> List[int]:
+    """Seconds to wait before each retry round (env SMTP_RETRY_BACKOFF, e.g. "20,60,180")."""
+    raw = os.getenv("SMTP_RETRY_BACKOFF", "20,60,180")
+    waits: List[int] = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part.isdigit():
+            waits.append(int(part))
+    return waits
 
 
 # ---------------------------------------------------------------------------
@@ -252,15 +268,30 @@ def send_email(
     # ---- 依次尝试所有 SMTP 方式 ----
     attempts = get_smtp_attempts(sender)
 
-    for method_name, host, port, use_ssl, use_starttls in attempts:
-        try:
-            _send_via_smtp(host, port, use_ssl, use_starttls,
-                           sender, password, to_email, msg)
-            logger.info(f"📧 邮件已发送: {subject[:50]}... (via {method_name})")
-            return True
-        except Exception as e:
-            logger.warning(f"SMTP {method_name} ({host}:{port}) 失败: {e}")
+    # 163 intermittently drops the connection at EHLO or DNS blips out; one
+    # try lost ~6% of reports. Retry the whole attempt list with backoff,
+    # except on auth failures (retrying a bad password can lock the account).
+    backoff = _smtp_retry_backoff() if retry_delay > 0 else [0] * len(_smtp_retry_backoff())
+    for round_no in range(len(backoff) + 1):
+        if round_no:
+            wait = backoff[round_no - 1]
+            logger.info(f"SMTP 第 {round_no} 次重试，{wait}s 后再试: {subject[:50]}")
+            time.sleep(wait)
+        auth_failed = False
+        for method_name, host, port, use_ssl, use_starttls in attempts:
+            try:
+                _send_via_smtp(host, port, use_ssl, use_starttls,
+                               sender, password, to_email, msg)
+                logger.info(f"📧 邮件已发送: {subject[:50]}... (via {method_name})")
+                return True
+            except smtplib.SMTPAuthenticationError as e:
+                logger.warning(f"SMTP {method_name} ({host}:{port}) 认证失败: {e}")
+                auth_failed = True
+            except Exception as e:
+                logger.warning(f"SMTP {method_name} ({host}:{port}) 失败: {e}")
             time.sleep(retry_delay)
+        if auth_failed:
+            break
 
     # 全部失败
     logger.error(f"邮件发送失败（所有方式均失败）: {subject[:50]}")
