@@ -21,6 +21,7 @@ import re
 import sqlite3
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,6 +133,70 @@ def extract_trading_description(payload: bytes | str) -> str:
     return decode_live_description(match.group(1).strip())
 
 
+def _parse_trading_xml(payload: bytes | str) -> ET.Element | None:
+    decoded = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else str(payload or "")
+    if not decoded.strip():
+        return None
+    try:
+        return ET.fromstring(decoded)
+    except ET.ParseError:
+        return None
+
+
+def _local_tag(elem: ET.Element) -> str:
+    return elem.tag.split("}", 1)[-1]
+
+
+def extract_trading_title(payload: bytes | str) -> str:
+    """Extract ``<Item><Title>`` from a Trading GetItem response."""
+    root = _parse_trading_xml(payload)
+    if root is None:
+        return ""
+    for elem in root.iter():
+        if _local_tag(elem) == "Item":
+            for child in elem:
+                if _local_tag(child) == "Title" and child.text:
+                    return html.unescape(child.text.strip())
+    return ""
+
+
+def extract_trading_category_id(payload: bytes | str) -> str:
+    """Extract ``<Item><PrimaryCategory><CategoryID>`` from GetItem response."""
+    root = _parse_trading_xml(payload)
+    if root is None:
+        return ""
+    for elem in root.iter():
+        if _local_tag(elem) == "PrimaryCategory":
+            for child in elem:
+                if _local_tag(child) == "CategoryID" and child.text:
+                    return child.text.strip()
+    return ""
+
+
+def extract_trading_aspects(payload: bytes | str) -> dict[str, list[str]]:
+    """Extract ``<ItemSpecifics><NameValueList>`` into ``{name: [values]}``."""
+    root = _parse_trading_xml(payload)
+    if root is None:
+        return {}
+    aspects: dict[str, list[str]] = {}
+    for elem in root.iter():
+        if _local_tag(elem) != "NameValueList":
+            continue
+        name = ""
+        values: list[str] = []
+        for child in elem:
+            tag = _local_tag(child)
+            if tag == "Name" and child.text:
+                name = html.unescape(child.text.strip())
+            elif tag == "Value" and child.text:
+                val = html.unescape(child.text.strip())
+                if val:
+                    values.append(val)
+        if name and values:
+            aspects.setdefault(name, []).extend(values)
+    return aspects
+
+
 def _plain_text(description: str) -> str:
     without_blocks = re.sub(
         r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>",
@@ -173,6 +238,87 @@ def check_description(description: str) -> dict[str, Any]:
         "issues": issues,
         "actionable": any(issue["severity"] in ACTIONABLE_SEVERITIES for issue in issues),
     }
+
+
+_EQUIVALENT_MATERIAL_PAIRS = frozenset(
+    {
+        frozenset({"aluminum", "aluminium"}),
+        frozenset({"aluminum", "aluminium alloy"}),
+        frozenset({"steel", "metal"}),
+        frozenset({"abs+steel", "abs+steel(q235)"}),
+    }
+)
+
+
+def _is_equivalent_material_mismatch(mismatch: Mapping[str, Any]) -> bool:
+    if str(mismatch.get("field") or "").strip() != "Material":
+        return False
+    current = mismatch.get("current") or []
+    if len(current) != 1:
+        return False
+    cur_norm = re.sub(r"\s+", " ", str(current[0])).strip().casefold()
+    exp_raw = (
+        mismatch.get("source_value")
+        or mismatch.get("expected_value")
+        or mismatch.get("expected")
+        or ""
+    )
+    if isinstance(exp_raw, (list, tuple)):
+        if len(exp_raw) != 1:
+            return False
+        exp_raw = exp_raw[0]
+    exp_norm = re.sub(r"\s+", " ", str(exp_raw)).strip().casefold()
+    return bool(cur_norm and exp_norm and frozenset({cur_norm, exp_norm}) in _EQUIVALENT_MATERIAL_PAIRS)
+
+
+def check_listing_metadata(
+    listing: PublishedListing,
+    *,
+    live_title: str = "",
+    live_aspects: Mapping[str, Any] | None = None,
+    live_category_id: str = "",
+) -> list[dict[str, str]]:
+    """Check live Title truncation and source-parameter alignment (read-only)."""
+    from src.utils.source_parameter_alignment import find_source_parameter_mismatches
+    from src.utils.title_sanitizer import title_has_incomplete_trailing_fragment
+
+    issues: list[dict[str, str]] = []
+    title_text = str(live_title or "").strip()
+    if title_text and title_has_incomplete_trailing_fragment(
+        title_text, source_title=listing.title or ""
+    ):
+        issues.append(
+            {
+                "code": "incomplete_title",
+                "severity": "MEDIUM",
+                "detail": (
+                    "Live title ends with an incomplete word/connector indicating "
+                    f"truncation: '{title_text}'"
+                ),
+            }
+        )
+
+    mismatches = find_source_parameter_mismatches(
+        source_attributes=listing.attributes,
+        source_title=listing.title,
+        source_description=listing.source_description,
+        candidate_aspects=live_aspects or {},
+        category_id=live_category_id,
+        aspect_metadata_available=False,
+    )
+    for mismatch in mismatches:
+        if _is_equivalent_material_mismatch(mismatch):
+            continue
+        detail = str(mismatch.get("detail") or "").strip()
+        if detail:
+            issues.append(
+                {
+                    "code": "source_aspect_mismatch",
+                    "severity": "CRITICAL",
+                    "detail": f"[SourceParameter] {detail}",
+                }
+            )
+    return issues
 
 
 def generate_description(listing: PublishedListing) -> str:
@@ -221,13 +367,14 @@ class EbayContentGateway:
         self.client = client
         self.profile = profile
 
-    def get_live_description(self, listing_id: str) -> str:
+    def get_live_content(self, listing_id: str) -> dict[str, Any]:
         token = self.client.oauth.get_valid_token()
         xml = (
             '<?xml version="1.0" encoding="utf-8"?>'
             '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
             f"<ItemID>{escape(str(listing_id))}</ItemID>"
             "<DetailLevel>ItemReturnDescription</DetailLevel>"
+            "<IncludeItemSpecifics>true</IncludeItemSpecifics>"
             "</GetItemRequest>"
         )
         headers = {
@@ -251,7 +398,15 @@ class EbayContentGateway:
         description = extract_trading_description(body)
         if not description:
             raise RuntimeError("Trading GetItem returned no Description")
-        return description
+        return {
+            "description": description,
+            "title": extract_trading_title(body),
+            "category_id": extract_trading_category_id(body),
+            "aspects": extract_trading_aspects(body),
+        }
+
+    def get_live_description(self, listing_id: str) -> str:
+        return str(self.get_live_content(listing_id)["description"])
 
     def revise_description(self, listing_id: str, description: str, aspects: Mapping[str, Any] | None = None) -> dict[str, str]:
         # C1: RealEbayClient.revise_fixed_price_item_motors accepts description/title
@@ -457,13 +612,25 @@ def run_qc(
             "fixes_applied": [],
         }
         try:
-            live_description = gateway.get_live_description(listing.listing_id)
+            if hasattr(gateway, "get_live_content"):
+                content = gateway.get_live_content(listing.listing_id)
+                live_description = str(content.get("description") or "")
+                metadata_issues = check_listing_metadata(
+                    listing,
+                    live_title=str(content.get("title") or ""),
+                    live_aspects=content.get("aspects") or {},
+                    live_category_id=str(content.get("category_id") or ""),
+                )
+            else:
+                live_description = gateway.get_live_description(listing.listing_id)
+                metadata_issues = []
             check = check_description(live_description)
+            all_issues = list(check["issues"]) + metadata_issues
             item.update(
                 {
                     "live_length": check["length"],
                     "plain_length": check["plain_length"],
-                    "issues": check["issues"],
+                    "issues": all_issues,
                 }
             )
         except Exception as exc:  # transport/API failure is not a content finding
@@ -477,7 +644,7 @@ def run_qc(
             time.sleep(sleep_seconds)
             continue
 
-        if fix and _is_actionable(item["issues"]):
+        if fix and check["actionable"]:
             try:
                 regenerated = generate_description(listing)
                 generated_check = check_description(regenerated)
@@ -502,14 +669,22 @@ def run_qc(
                     result = gateway.revise_description(
                         listing.listing_id, regenerated, aspects=listing.aspects
                     )
-                item["fixes_applied"] = [issue["code"] for issue in item["issues"] if issue["severity"] in ACTIONABLE_SEVERITIES]
+                item["fixes_applied"] = [issue["code"] for issue in check["issues"] if issue["severity"] in ACTIONABLE_SEVERITIES]
                 item["fix_result"] = result or {}
                 time.sleep(sleep_seconds)
 
                 verified_description = gateway.get_live_description(listing.listing_id)
                 verified = check_description(verified_description)
-                item["post_check"] = verified
-                if verified["actionable"]:
+                post_issues = list(verified["issues"]) + metadata_issues
+                item["post_check"] = {
+                    **verified,
+                    "issues": post_issues,
+                    "actionable": any(
+                        str(issue.get("severity", "")).upper() in ACTIONABLE_SEVERITIES
+                        for issue in post_issues
+                    ),
+                }
+                if item["post_check"]["actionable"]:
                     item["status"] = "verify_failed"
                 else:
                     item["status"] = "fixed"
@@ -520,7 +695,11 @@ def run_qc(
             finally:
                 time.sleep(sleep_seconds)
         else:
-            item["post_check"] = check_description(live_description)
+            item["post_check"] = {
+                **check,
+                "issues": all_issues,
+                "actionable": _is_actionable(all_issues),
+            }
 
         report_items.append(item)
         status = item["status"].upper()

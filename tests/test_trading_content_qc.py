@@ -715,6 +715,100 @@ def test_profile_guard_refuses_furniture_stores_without_client_calls(monkeypatch
     assert client_built == []
 
 
-def test_profile_guard_message_names_aquarides_trading():
+def test_profile_guard_message_names_aquarides_trading(monkeypatch):
+    # Hermetic: the live checkout's untracked store_profile.local.yaml *is*
+    # AquaRides, which made this test pass only on clean clones.
+    from types import SimpleNamespace
+
+    import src.utils.store_profile as store_profile
+
+    monkeypatch.setattr(
+        store_profile,
+        "get_store_profile",
+        lambda: SimpleNamespace(
+            store_kind="furniture", listing_channel="inventory", ebay_site_id="0", brand_name="AquaVerve"
+        ),
+    )
     with pytest.raises(RuntimeError, match="AquaRides Trading"):
         qc._profile_guard()
+
+
+def test_extract_trading_title_category_and_aspects():
+    xml_payload = (
+        '<GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">'
+        "<Ack>Success</Ack>"
+        "<Item>"
+        "<Title>Heavy Duty Hydraulic Jack 3 Ton Red &amp; Black</Title>"
+        "<PrimaryCategory><CategoryID>179513</CategoryID></PrimaryCategory>"
+        "<ItemSpecifics>"
+        "<NameValueList><Name>Brand</Name><Value>AquaRides</Value></NameValueList>"
+        "<NameValueList><Name>Color</Name><Value>Red</Value><Value>Black</Value></NameValueList>"
+        "<NameValueList><Name>Material</Name><Value>Steel</Value></NameValueList>"
+        "</ItemSpecifics>"
+        "</Item>"
+        "</GetItemResponse>"
+    )
+    assert qc.extract_trading_title(xml_payload) == "Heavy Duty Hydraulic Jack 3 Ton Red & Black"
+    assert qc.extract_trading_category_id(xml_payload) == "179513"
+    assert qc.extract_trading_aspects(xml_payload) == {
+        "Brand": ["AquaRides"],
+        "Color": ["Red", "Black"],
+        "Material": ["Steel"],
+    }
+
+
+def test_run_qc_flags_source_aspect_mismatch_and_incomplete_title():
+    listing = qc.PublishedListing(
+        sku="TOOL-1",
+        listing_id="188683585596",
+        title="Heavy Duty Hydraulic Floor Jack 3 Ton Steel Garage Lift Service Equipment Work",
+        source_description="Heavy duty steel floor jack.",
+        attributes={"Main Color": "Red", "Main Material": "Steel"},
+        specs={},
+        aspects={},
+    )
+    good_desc = (
+        "<div>AQUARIDES</div><div>KEY FEATURES</div>" + ("x" * 900)
+    )
+
+    class _FakeContentGateway:
+        def get_live_content(self, listing_id):
+            assert listing_id == "188683585596"
+            return {
+                "description": good_desc,
+                "title": "Heavy Duty Hydraulic Floor Jack 3 Ton Steel Garage Lift Service Equipment Wor",
+                "category_id": "179513",
+                "aspects": {"Color": ["Blue"], "Material": ["Steel"]},
+            }
+
+    report = qc.run_qc(
+        [listing],
+        gateway=_FakeContentGateway(),
+        fix=False,
+        sleep_seconds=qc.MIN_SLEEP_SECONDS,
+    )
+    assert report["total_checked"] == 1
+    assert report["unresolved_actionable_count"] == 1
+    assert report["severity_counts"]["CRITICAL"] == 1
+    assert report["severity_counts"]["MEDIUM"] == 1
+    codes = {i["code"] for i in report["items"][0]["issues"]}
+    assert codes == {"source_aspect_mismatch", "incomplete_title"}
+
+
+def test_check_listing_metadata_ignores_equivalent_material_spellings():
+    listing = qc.PublishedListing(
+        sku="TOOL-2",
+        listing_id="189000740434",
+        title="Aluminum Ramp",
+        source_description="Aluminum ramp.",
+        attributes={"Main Material": "Aluminium"},
+        specs={},
+        aspects={},
+    )
+    issues = qc.check_listing_metadata(
+        listing,
+        live_title="Aluminum Ramp",
+        live_aspects={"Material": ["Aluminum"]},
+        live_category_id="179513",
+    )
+    assert issues == []
