@@ -151,3 +151,54 @@ def test_send_via_smtp_uses_safe_hostname_and_send_message(monkeypatch):
     assert captured["auth"] == "LOGIN"
     assert captured["sent_with"] == "send_message"
     assert captured["quit"] is True
+
+
+def test_send_email_retries_transient_failure_then_succeeds(monkeypatch):
+    import smtplib
+    from src.utils import email_sender
+
+    monkeypatch.setenv('NOTIFICATION_EMAIL', 'me@163.com')
+    monkeypatch.setenv('NOTIFICATION_EMAIL_PASSWORD', 'x')
+    monkeypatch.setenv('SMTP_RETRY_BACKOFF', '0,0')
+    monkeypatch.setattr(email_sender, '_save_local_report', lambda *a, **k: 'local.html')
+    monkeypatch.setattr(email_sender, '_send_toast_notification', lambda *a, **k: None)
+    calls = []
+
+    def flaky(host, *a, **k):
+        calls.append(host)
+        if len(calls) < 3:
+            raise smtplib.SMTPServerDisconnected('Server not connected')
+
+    monkeypatch.setattr(email_sender, '_send_via_smtp', flaky)
+    assert email_sender.send_email('s', '<p>b</p>', retry_delay=0) is True
+    assert calls == ['smtp.163.com'] * 3
+
+
+def test_send_email_does_not_retry_auth_failure(monkeypatch):
+    import smtplib
+    from src.utils import email_sender
+
+    monkeypatch.setenv('NOTIFICATION_EMAIL', 'me@163.com')
+    monkeypatch.setenv('NOTIFICATION_EMAIL_PASSWORD', 'x')
+    monkeypatch.setenv('SMTP_RETRY_BACKOFF', '0,0,0')
+    monkeypatch.setattr(email_sender, '_save_local_report', lambda *a, **k: 'local.html')
+    monkeypatch.setattr(email_sender, '_send_toast_notification', lambda *a, **k: None)
+    calls = []
+
+    def bad_auth(host, *a, **k):
+        calls.append(host)
+        raise smtplib.SMTPAuthenticationError(535, b'auth')
+
+    monkeypatch.setattr(email_sender, '_send_via_smtp', bad_auth)
+    assert email_sender.send_email('s', '<p>b</p>', retry_delay=0) is False
+    assert calls == ['smtp.163.com']
+
+
+def test_other_providers_are_opt_in(monkeypatch):
+    from src.utils import email_sender
+
+    monkeypatch.delenv('SMTP_PROVIDER', raising=False)
+    monkeypatch.delenv('SMTP_TRY_OTHER_PROVIDERS', raising=False)
+    assert [a[1] for a in email_sender.get_smtp_attempts('me@163.com')] == ['smtp.163.com']
+    monkeypatch.setenv('SMTP_TRY_OTHER_PROVIDERS', '1')
+    assert len(email_sender.get_smtp_attempts('me@163.com')) > 1
