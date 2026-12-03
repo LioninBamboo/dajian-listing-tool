@@ -2957,8 +2957,8 @@ def _setup_schedule_ops():
             ads_on,
             ads_why,
             lambda: (
-                schedule.every().monday.at("09:35").do(task_smart_reprice).tag('weekly', 'smart_reprice'),
-                schedule.every().thursday.at("09:35").do(task_smart_reprice).tag('weekly', 'smart_reprice'),
+                schedule.every().monday.at("15:45").do(task_smart_reprice).tag('weekly', 'smart_reprice'),
+                schedule.every().thursday.at("15:45").do(task_smart_reprice).tag('weekly', 'smart_reprice'),
             ),
         ),
         (
@@ -3007,31 +3007,31 @@ def _setup_schedule_ops():
             'source_refresh',
             qc_on,
             qc_why,
-            lambda: schedule.every().day.at("10:55").do(task_source_refresh).tag('daily', 'source_refresh'),
+            lambda: schedule.every().day.at("13:45").do(task_source_refresh).tag('daily', 'source_refresh'),
         ),
         (
             'listing_audit',
             qc_on,
             qc_why,
-            lambda: schedule.every().day.at("11:30").do(task_listing_audit).tag('daily', 'listing_audit'),
+            lambda: schedule.every().day.at("14:00").do(task_listing_audit).tag('daily', 'listing_audit'),
         ),
         (
             'source_aspect_autofix',
             qc_on,
             qc_why,
-            lambda: schedule.every().day.at("12:10").do(task_source_aspect_autofix).tag('daily', 'source_aspect_autofix'),
+            lambda: schedule.every().day.at("14:30").do(task_source_aspect_autofix).tag('daily', 'source_aspect_autofix'),
         ),
         (
             'semantic_rewrite',
             qc_on,
             qc_why,
-            lambda: schedule.every().day.at("12:30").do(task_semantic_rewrite).tag('daily', 'semantic_rewrite'),
+            lambda: schedule.every().day.at("14:45").do(task_semantic_rewrite).tag('daily', 'semantic_rewrite'),
         ),
         (
             'missing_video_autofix',
             qc_on,
             qc_why,
-            lambda: schedule.every().day.at("13:00").do(task_missing_video_autofix).tag('daily', 'missing_video_autofix'),
+            lambda: schedule.every().day.at("15:15").do(task_missing_video_autofix).tag('daily', 'missing_video_autofix'),
         ),
     )
     for job_name, slice_on, slice_why, register_fn in optional_jobs:
@@ -3440,8 +3440,16 @@ def _get_critical_recovery_tasks():
             tasks.extend(
                 [
                     {
+                        'name': 'source_refresh',
+                        'scheduled_time': '13:45',
+                        'recovery_grace_minutes': 20,
+                        'func': task_source_refresh,
+                        'label': '源内容刷新',
+                        'priority': 45,
+                    },
+                    {
                         'name': 'listing_audit',
-                        'scheduled_time': '11:30',
+                        'scheduled_time': '14:00',
                         'recovery_grace_minutes': 15,
                         'func': task_listing_audit,
                         'label': '刊登内容审计',
@@ -3449,11 +3457,29 @@ def _get_critical_recovery_tasks():
                     },
                     {
                         'name': 'source_aspect_autofix',
-                        'scheduled_time': '12:10',
+                        'scheduled_time': '14:30',
                         'recovery_grace_minutes': 20,
                         'func': task_source_aspect_autofix,
                         'label': '源参数自动修复',
                         'priority': 52,
+                        'depends_on_success': 'listing_audit',
+                    },
+                    {
+                        'name': 'semantic_rewrite',
+                        'scheduled_time': '14:45',
+                        'recovery_grace_minutes': 20,
+                        'func': task_semantic_rewrite,
+                        'label': '语义改写闭环',
+                        'priority': 54,
+                        'depends_on_success': 'listing_audit',
+                    },
+                    {
+                        'name': 'missing_video_autofix',
+                        'scheduled_time': '15:15',
+                        'recovery_grace_minutes': 25,
+                        'func': task_missing_video_autofix,
+                        'label': '缺视频限量同步',
+                        'priority': 56,
                         'depends_on_success': 'listing_audit',
                     },
                 ]

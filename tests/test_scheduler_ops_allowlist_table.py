@@ -394,7 +394,7 @@ def test_known_scheduler_jobs_exclude_trading_fitment():
             """,
             None,
             [
-                ("listing_audit", "days", "", "11:30", 1),
+                ("listing_audit", "days", "", "14:00", 1),
                 ("ops", "days", "", "09:30", 1),
                 ("order_recheck", "hours", "", "", 6),
             ],
@@ -445,8 +445,8 @@ def test_known_scheduler_jobs_exclude_trading_fitment():
             [
                 ("ops", "days", "", "09:30", 1),
                 ("order_recheck", "hours", "", "", 6),
-                ("smart_reprice", "weeks", "monday", "09:35", 1),
-                ("smart_reprice", "weeks", "thursday", "09:35", 1),
+                ("smart_reprice", "weeks", "monday", "15:45", 1),
+                ("smart_reprice", "weeks", "thursday", "15:45", 1),
             ],
             ["ops_daily", "smart_reprice", "smart_reprice"],
             ["ops_daily", "smart_reprice", "smart_reprice"],
@@ -525,7 +525,7 @@ def test_known_scheduler_jobs_exclude_trading_fitment():
             """,
             None,
             [
-                ("listing_audit", "days", "", "11:30", 1),
+                ("listing_audit", "days", "", "14:00", 1),
                 ("ops", "days", "", "09:30", 1),
                 ("order_recheck", "hours", "", "", 6),
             ],
