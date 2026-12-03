@@ -235,6 +235,19 @@ def _build_price_reason(result: dict) -> str:
     if fallback_reason:
         source_note += f"，回退原因: {fallback_reason}"
 
+    if strategy in ('HOLD_LOW_CONFIDENCE', 'LOW_CONFIDENCE_FLOOR_RAISE'):
+        why = result.get('market_unreliable_reason') or 'no_market_data'
+        kw = result.get('market_keyword') or ''
+        action = (
+            f"保持现价 {_format_money(new_price)}"
+            if strategy == 'HOLD_LOW_CONFIDENCE'
+            else f"现价低于保底价，仅上调至保底价 {_format_money(new_price)}"
+        )
+        return (
+            f"无可靠同款市场数据（{why}，关键词 '{kw}'，均价 {_format_money(market_avg)}，"
+            f"成本 {_format_money(total_cost)}）；{action}。{source_note}。"
+        )
+
     if market_avg <= 0:
         return (
             f"无可用市场均价，按成本 {_format_money(total_cost)} 和标准 15% 利润计算，"
@@ -1076,33 +1089,213 @@ def verify_ebay_price_update(oauth, sku: str, expected_price: float, expected_li
     return False, live_price
 
 
-def generate_search_keyword(product: dict) -> str:
-    """
-    根据产品标题和类目生成搜索关键词
+# ═══════════════════════════════════════════════════════════════
+# Per-SKU market comparables (2026-12-02)
+#
+# History: market research used to be keyed by category_id, with a preset
+# category keyword. On AutoParts that made welders, a grain mill and parking
+# bollards in cat 63700 all share one $168.85 "market avg" from n=1, and 57 SKUs
+# had a market avg below their own landed cost. We now build the search keyword
+# from each SKU's own title (product type + key size/capacity attributes) and
+# cache per keyword, and treat thin / sub-cost results as "no reliable data".
+# ═══════════════════════════════════════════════════════════════
+MIN_RELIABLE_SAMPLE_SIZE = int(os.getenv('REPRICE_MIN_MARKET_SAMPLE', '5') or 5)
+# Browse results priced below this share of our landed cost are treated as
+# accessories / parts (jack pads for a floor jack), not comparable products.
+COMPARABLE_MIN_PRICE_RATIO = 0.4
 
-    策略:
-    1. 如果类目有预设关键词，使用预设
-    2. 否则从标题提取关键词 (取前3-4个有意义的词)
-    """
-    cat_id = product.get('category_id', '')
-    if cat_id in CATEGORY_SEARCH_KEYWORDS:
-        return CATEGORY_SEARCH_KEYWORDS[cat_id]
+_KEYWORD_NOISE = {
+    'a', 'an', 'and', 'the', 'of', 'in', 'on', 'to', 'or', 'by', 'at', 'as', 'w',
+    'new', 'modern', 'premium', 'professional', 'pro', 'upgraded', 'upgrade',
+    'universal', 'quality', 'high', 'top', 'best', 'durable', 'sturdy', 'strong',
+    'heavy', 'duty', 'heavy-duty', 'large', 'small', 'big', 'mini', 'home', 'garage',
+    'portable', 'adjustable', 'foldable', 'folding', 'easy', 'quick', 'multi',
+    'multifunctional', 'multi-purpose', 'multipurpose', 'outdoor', 'indoor',
+    'black', 'white', 'brown', 'gray', 'grey', 'red', 'blue', 'green', 'silver',
+    'yellow', 'orange', 'antique', 'powder', 'coated', 'finish', 'color',
+    'steel', 'metal', 'aluminum', 'aluminium', 'iron', 'wood', 'wooden', 'fabric',
+    'plastic', 'carbon', 'stainless', 'alloy', 'pvc', 'abs',
+    'pack', 'pcs', 'pc', 'piece', 'pieces', 'lot', 'use', 'functional', 'series',
+    'capacity', 'load', 'max', 'total', 'tall', 'wide', 'long', 'deep',
+    'fit', 'fits', 'compatible', 'replacement', 'oem', 'style', 'type',
+}
+_VEHICLE_MAKES = {
+    'acura', 'audi', 'bmw', 'buick', 'cadillac', 'chevy', 'chevrolet', 'chrysler',
+    'dodge', 'ford', 'gmc', 'honda', 'hyundai', 'infiniti', 'jeep', 'kia', 'lexus',
+    'lincoln', 'mazda', 'mercedes', 'mitsubishi', 'nissan', 'ram', 'subaru', 'tesla',
+    'toyota', 'volkswagen', 'vw', 'volvo', 'harley',
+}
+_UNIT_ALIASES = {
+    'ton': 'ton', 'tons': 'ton', 't': 'ton',
+    'lb': 'lb', 'lbs': 'lb', 'pound': 'lb', 'pounds': 'lb',
+    'kg': 'kg', 'in': 'inch', 'inch': 'inch', 'inches': 'inch', '"': 'inch',
+    'ft': 'ft', 'feet': 'ft', 'feets': 'ft', "'": 'ft', 'foot': 'ft',
+    'mm': 'mm', 'cm': 'cm', 'l': 'l', 'liter': 'l', 'litre': 'l', 'qt': 'qt',
+    'gal': 'gal', 'gallon': 'gal', 'gallons': 'gal', 'oz': 'oz',
+    'pc': 'pc', 'pcs': 'pc', 'piece': 'pc', 'pieces': 'pc',
+    'drawer': 'drawer', 'drawers': 'drawer', 'tier': 'tier', 'tiers': 'tier',
+    'shelf': 'shelf', 'shelves': 'shelf', 'step': 'step', 'steps': 'step',
+    'v': 'v', 'volt': 'v', 'w': 'w', 'watt': 'w', 'hp': 'hp', 'psi': 'psi',
+    'amp': 'amp', 'a': 'amp', 'cc': 'cc', 'gauge': 'gauge', 'class': 'class',
+    'channel': 'channel', 'slot': 'slot', 'roll': 'roll', 'wheel': 'wheel',
+}
+# "3-Ton", "21-inch", '50"', "1000 lb", "11pc", "4x8ft", "Class 3"
+_ATTR_RE = re.compile(
+    r'(?P<class>\b(?:class|grade)\s*(?:i{1,3}|iv|v|\d+)\b)'
+    r'|(?P<num>(?<![\d/.])\d+(?:/\d+|\.\d+)?(?:\s*x\s*\d+(?:\.\d+)?)*)\s*-?\s*'
+    r'(?P<unit>tons?|lbs?|pounds?|kg|inch(?:es)?|in\b|"|ft\b|feet|feets|foot|\'|mm|cm|'
+    r'liters?|litre|l\b|qt|gal(?:lons?)?|oz|pcs?|pieces?|drawers?|tiers?|shel(?:f|ves)|'
+    r'steps?|volt|v\b|watt|w\b|hp|psi|amp|cc|gauge|channel|slot|roll|wheel|t\b)',
+    re.IGNORECASE,
+)
+_COMPACT_UNITS = {'l', 'v', 'w', 'mm', 'cm', 'kg', 'oz', 'qt', 'gal', 'hp', 'cc', 'pc', 'psi', 'amp'}
+# Capacity-type units that still identify the product when they sit after the head clause
+# ("Floor Jack - 3 Ton Capacity"), unlike accessory sizes ("with 8 Inch J Hook").
+_STRONG_UNIT_SUFFIXES = (' ton', ' lb', 'pc', ' drawer', ' tier', 'gal', 'l', ' step')
+_CLAUSE_SPLIT_RE = re.compile(r'\s[-–—|]\s|[,;(\[]|\s(?:with|w/|including|includes|featuring)\s', re.IGNORECASE)
 
-    # 从标题提取
-    title = product.get('title', '').lower()
-    # 去掉尺寸、数字、常见修饰词
-    noise = {'with', 'and', 'for', 'the', 'set', 'of', 'in', 'inch', 'new',
-             'modern', 'large', 'small', 'heavy', 'duty', 'home', 'pack', 'pcs',
-             'piece', 'adjustable', 'portable', 'foldable', 'folding', 'black',
-             'white', 'brown', 'gray', 'grey', 'wood', 'metal', 'fabric'}
-    words = []
-    for w in title.split():
-        w_clean = w.strip('.,()[]')
-        if w_clean and not w_clean.isdigit() and w_clean not in noise and len(w_clean) > 2:
-            words.append(w_clean)
-        if len(words) >= 4:
+
+def _normalize_attr(match: re.Match) -> str:
+    if match.group('class'):
+        return re.sub(r'\s+', ' ', match.group('class').lower())
+    num = re.sub(r'\s+', '', match.group('num').lower())
+    unit = match.group('unit').lower().strip()
+    unit = _UNIT_ALIASES.get(unit, _UNIT_ALIASES.get(unit.rstrip('s'), unit))
+    if unit in _COMPACT_UNITS:
+        return f"{num}{unit}"
+    return f"{num} {unit}"
+
+
+def extract_title_keywords(title: str) -> dict:
+    """Split a listing title into product-type words, size/capacity attributes and fitment.
+
+    Returns {'product_words': [...], 'attributes': [...], 'fitment': [...]}.
+    product_words keeps title order; the product noun is usually the tail of the
+    first clause ("3-Ton Floor Jack ...", "5-Drawer Rolling Tool Chest").
+    """
+    raw = (title or '').replace('\u201d', '"').replace('\u2033', '"').replace('\u2019', "'")
+    raw = re.sub(r'\b\d+-in-\d+\b', ' ', raw, flags=re.IGNORECASE)  # "3-in-1" is not a size
+    raw = re.sub(r'(\d)\s*"', r'\1 inch ', raw)
+    raw = re.sub(r"(\d)\s*'", r'\1 ft ', raw)
+    lower = raw.lower()
+
+    # Fitment: "for Toyota RAV4 2006-2018" → "toyota rav4" (vehicle makes only).
+    fitment: list[str] = []
+    for m in re.finditer(r'\bfor\s+([a-z][\w-]*)(?:\s+([a-z][\w-]*))?', lower):
+        make, model = m.group(1), m.group(2)
+        if make in _VEHICLE_MAKES:
+            fitment = [make] + ([model] if model and not model.isdigit() and model not in {'and', 'or', 'with'} else [])
             break
-    return ' '.join(words) if words else title[:40]
+
+    head = _CLAUSE_SPLIT_RE.split(lower, maxsplit=1)[0]
+    head = re.split(r'\bfor\b', head, maxsplit=1)[0]
+
+    # Attributes inside the head clause describe the product itself; later clauses
+    # often describe accessories, so only a capacity-type attribute is borrowed from them.
+    attributes = list(dict.fromkeys(_normalize_attr(m) for m in _ATTR_RE.finditer(head)))
+    if not attributes:
+        for m in _ATTR_RE.finditer(lower):
+            attr = _normalize_attr(m)
+            if attr.endswith(_STRONG_UNIT_SUFFIXES):
+                attributes = [attr]
+                break
+
+    head_wo_attrs = _ATTR_RE.sub(' ', head)
+    product_words: list[str] = []
+    for tok in re.split(r'[\s/&+]+', head_wo_attrs):
+        tok = tok.strip('.,:;!?()[]{}"\'*#-')
+        if not tok or tok in _KEYWORD_NOISE or len(tok) < 2:
+            continue
+        if re.fullmatch(r'[\d.\-x]+', tok):
+            continue
+        if re.fullmatch(r'(19|20)\d{2}(-\d{2,4})?', tok):
+            continue
+        if tok not in product_words:
+            product_words.append(tok)
+
+    return {'product_words': product_words, 'attributes': attributes, 'fitment': fitment}
+
+
+def generate_search_keywords(product: dict) -> list[str]:
+    """Ordered, de-duplicated search keywords for one SKU (most specific first).
+
+    1. product type (first 4 head words) + up to 2 size/capacity attributes + vehicle fitment
+    2. product type (first 3 head words) + the primary attribute
+    3. category preset keyword, only if the title produced nothing usable
+    """
+    parts = extract_title_keywords(product.get('title', ''))
+    words, attrs, fitment = parts['product_words'], parts['attributes'], parts['fitment']
+    keywords: list[str] = []
+    if words:
+        keywords.append(' '.join(attrs[:2] + words[:4] + fitment))
+        keywords.append(' '.join(attrs[:1] + words[:3]))
+    preset = CATEGORY_SEARCH_KEYWORDS.get(str(product.get('category_id', '')))
+    if not keywords and preset:
+        keywords.append(preset)
+    if not keywords:
+        keywords.append(' '.join((product.get('title') or '').lower().split()[:4]))
+    out = []
+    for kw in keywords:
+        kw = ' '.join(kw.split())
+        if kw and kw not in out:
+            out.append(kw)
+    return out
+
+
+def generate_search_keyword(product: dict) -> str:
+    """Primary per-SKU search keyword (kept for callers that want a single string)."""
+    return generate_search_keywords(product)[0]
+
+
+def assess_market_reliability(mkt: dict, total_cost: float,
+                              min_sample: int = None) -> tuple[bool, str | None]:
+    """Return (reliable, reason). Unreliable market data must not move the price."""
+    min_sample = MIN_RELIABLE_SAMPLE_SIZE if min_sample is None else min_sample
+    avg = float((mkt or {}).get('avg_price') or 0)
+    sample = int((mkt or {}).get('sample_size') or 0)
+    if avg <= 0 or sample <= 0:
+        return False, 'no_market_data'
+    if sample < min_sample:
+        return False, f'low_sample({sample}<{min_sample})'
+    if total_cost and avg < float(total_cost):
+        return False, f'market_avg_below_cost({avg:.2f}<{float(total_cost):.2f})'
+    return True, None
+
+
+def research_sku_market(market_client, product: dict, cache: dict) -> dict:
+    """Market snapshot for one SKU, cached per (keyword, category, min_price).
+
+    Tries the specific keyword inside the SKU's category first, then a broader
+    keyword without the category filter (catches mis-categorised listings).
+    Returns the first reliable snapshot, else the one with the most samples,
+    annotated with 'keyword', 'search_category' and 'reliable'/'unreliable_reason'.
+    """
+    total_cost = float(product.get('total_cost') or 0)
+    min_price = max(10, round(total_cost * COMPARABLE_MIN_PRICE_RATIO)) if total_cost > 0 else None
+    cat_id = str(product.get('category_id') or '') or None
+    keywords = generate_search_keywords(product)
+    attempts = [(keywords[0], cat_id)]
+    attempts.append((keywords[1] if len(keywords) > 1 else keywords[0], None))
+
+    best = None
+    for kw, cat in attempts:
+        key = f"{kw}|{cat or '*'}|{min_price or 0}"
+        if key not in cache:
+            mkt = dict(fetch_market_price(market_client, kw, category_id=cat, min_price=min_price) or {})
+            mkt['keyword'] = kw
+            mkt['search_category'] = cat
+            mkt['min_price_filter'] = min_price
+            cache[key] = mkt
+            time.sleep(0.5)
+        mkt = dict(cache[key])
+        reliable, reason = assess_market_reliability(mkt, total_cost)
+        mkt['reliable'] = reliable
+        mkt['unreliable_reason'] = reason
+        if reliable:
+            return mkt
+        if best is None or int(mkt.get('sample_size') or 0) > int(best.get('sample_size') or 0):
+            best = mkt
+    return best or {'reliable': False, 'unreliable_reason': 'no_market_data'}
 
 
 def _catalog_checkpoint_enabled(only_skus: set | None, from_cro_queue: bool) -> bool:
@@ -1204,6 +1397,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
                 'price_down': 0,
                 'no_change': 0,
                 'held_recent_sale': 0,
+                'held_low_confidence': 0,
                 'no_market_data': 0,
                 'errors': 0,
                 'guard_error': 0,
@@ -1260,15 +1454,11 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             f"(error={cooldown_meta.get('error')}); repricing ALL SKUs (legacy behaviour)"
         )
 
-    # Group products by category for efficient market research
-    by_cat = defaultdict(list)
-    for p in products:
-        by_cat[p['category_id']].append(p)
-
-    log.info(f"Products distributed across {len(by_cat)} categories")
-
-    # Market research cache (category → market data)
+    # Market research cache: "<keyword>|<category or *>|<min_price>" → snapshot.
+    # Research is per SKU (title-derived keyword), fetched lazily inside the
+    # pricing loop so the wall-clock budget also covers research time.
     market_cache = {}
+    market_by_sku = {}
     results = []
 
     total = len(products)
@@ -1279,37 +1469,8 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     errors = 0
     guard_errors = 0
     no_market = 0
+    held_low_confidence = 0
     held_recent_sale = 0
-
-    # Phase 1: Market research by category
-    log.info("\n" + "=" * 50)
-    log.info("PHASE 1: Market Research (Terapeak sold-data preferred)")
-    log.info("=" * 50)
-
-    for cat_id, prods in by_cat.items():
-        keyword = CATEGORY_SEARCH_KEYWORDS.get(cat_id, '')
-        if not keyword:
-            # 从这个类目的第一个产品标题提取
-            keyword = generate_search_keyword(prods[0])
-
-        log.info(f"  Cat {cat_id} ({len(prods)} products): searching '{keyword}'...")
-        mkt = fetch_market_price(market_client, keyword, category_id=cat_id)
-        market_cache[cat_id] = mkt
-
-        if mkt.get('avg_price', 0) > 0:
-            source = mkt.get('source', 'UNKNOWN')
-            sold_count = mkt.get('sold_count', 0)
-            sold_note = f", sold={sold_count}" if sold_count else ""
-            fallback_note = f", fallback={mkt.get('fallback_reason')}" if mkt.get('fallback_reason') else ""
-            log.info(f"    → avg=${mkt['avg_price']:.2f}, median=${mkt.get('median_price', 0):.2f}, "
-                     f"range=${mkt.get('min_price', 0):.2f}-${mkt.get('max_price', 0):.2f}, "
-                     f"{mkt.get('total_listings', 0)} samples, source={source}{sold_note}{fallback_note}")
-        else:
-            log.warning(f"    → No market data (source={mkt.get('source', 'UNKNOWN')}, "
-                        f"fallback={mkt.get('fallback_reason')}, error={mkt.get('error', 'unknown')})")
-
-        # Keep a conservative pace across Terapeak/Browse research calls.
-        time.sleep(1)
 
     # Phase 2: Calculate new prices and apply
     log.info("\n" + "=" * 50)
@@ -1334,21 +1495,53 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
         total_cost = p['total_cost']
         cat_id = p['category_id']
 
-        # Get market data
-        mkt = market_cache.get(cat_id, {})
-        market_avg = mkt.get('avg_price', 0)
-
-        # Calculate smart price
-        pricing = smart_price(total_cost, market_avg)
-        new_price = pricing['listing_price']
-        strategy = pricing['strategy']
-
-        if market_avg <= 0:
-            no_market += 1
+        # Per-SKU market comparables (title keyword, cached per keyword)
+        mkt = research_sku_market(market_client, p, market_cache)
+        if is_time_budget_exhausted(started_at, budget_min, now=time.monotonic()):
+            # Research alone used up the budget: leave this SKU for the resume run
+            # rather than writing a price after the deadline.
+            processed -= 1
+            remaining_skus = _remaining_sku_strings(products[processed:])
+            stopped_reason = 'time_budget'
+            log.info(
+                "Time budget reached during market research for SKU %s: processed=%s remaining=%s",
+                normalize_sku(sku) or sku,
+                processed,
+                len(remaining_skus),
+            )
+            break
+        reliable = bool(mkt.get('reliable'))
+        market_avg = float(mkt.get('avg_price') or 0)
+        market_by_sku[sku] = {
+            'keyword': mkt.get('keyword'),
+            'search_category': mkt.get('search_category'),
+            'avg_price': market_avg,
+            'sample_size': int(mkt.get('sample_size') or 0),
+            'reliable': reliable,
+            'unreliable_reason': mkt.get('unreliable_reason'),
+        }
 
         current_price = read_current_listing_price(
             oauth, sku, p.get("listing_id"), client=client
         )
+
+        # Calculate smart price. Unreliable market data (thin sample, or a
+        # "market avg" below our own landed cost = not the same product) must
+        # not move the price: hold current, only lifting a loss-making price
+        # up to the cost floor.
+        pricing = smart_price(total_cost, market_avg if reliable else 0)
+        if reliable:
+            new_price = pricing['listing_price']
+            strategy = pricing['strategy']
+        else:
+            no_market += 1
+            floor = float(pricing.get('floor_price') or 0)
+            if current_price and floor and current_price < floor:
+                new_price = floor
+                strategy = 'LOW_CONFIDENCE_FLOOR_RAISE'
+            else:
+                new_price = current_price or 0
+                strategy = 'HOLD_LOW_CONFIDENCE'
 
         # Calculate price change
         price_diff = new_price - (current_price or 0) if current_price else 0
@@ -1372,6 +1565,9 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'market_fallback_reason': mkt.get('fallback_reason'),
             'market_sample_size': mkt.get('sample_size', 0),
             'market_sold_count': mkt.get('sold_count', 0),
+            'market_keyword': mkt.get('keyword'),
+            'market_reliable': reliable,
+            'market_unreliable_reason': mkt.get('unreliable_reason'),
             'strategy': strategy,
             'margin': pricing['margin'],
             'pause_ad': bool(pricing.get('pause_ad')),
@@ -1380,6 +1576,21 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'status': 'pending',
         }
         result['price_reason'] = _build_price_reason(result)
+
+        if strategy == 'HOLD_LOW_CONFIDENCE':
+            result['status'] = 'held_low_confidence'
+            result['hold_reason'] = mkt.get('unreliable_reason')
+            result['price_diff'] = 0
+            result['pct_change'] = 0
+            held_low_confidence += 1
+            log.info(
+                f"  [{processed}/{total}] {sku}: HELD @ ${current_price or '?'} "
+                f"(no reliable market data: {mkt.get('unreliable_reason')}, "
+                f"kw='{mkt.get('keyword')}', n={mkt.get('sample_size', 0)}, "
+                f"avg=${market_avg:.2f}, cost=${total_cost:.2f})"
+            )
+            results.append(result)
+            continue
 
         # Skip if no significant price change (< $0.50 or < 1%)
         if current_price and abs(price_diff) < 0.50 and abs(pct_change) < 1.0:
@@ -1489,7 +1700,14 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     if SALES_COOLDOWN_DAYS > 0:
         log.info(f"Held (recent sale): {held_recent_sale} "
                  f"(sold within {SALES_COOLDOWN_DAYS}d, mode={SALES_COOLDOWN_MODE})")
-    log.info(f"No market data:     {no_market} (used STANDARD 15% margin)")
+    log.info(f"No reliable market: {no_market} (held {held_low_confidence}; "
+             f"{no_market - held_low_confidence} raised to cost floor)")
+    shared = defaultdict(int)
+    for r in results:
+        if r.get('market_reliable') and r.get('market_avg'):
+            shared[r['market_avg']] += 1
+    log.info(f"Distinct reliable market avgs: {len(shared)} "
+             f"(SKUs sharing an avg with another SKU: {sum(c for c in shared.values() if c > 1)})")
     if not dry_run:
         updated = sum(1 for r in results if r['status'] == 'updated')
         log.info(f"Successfully updated: {updated}")
@@ -1565,6 +1783,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'no_change': no_change,
             'held_recent_sale': held_recent_sale,
             'no_market_data': no_market,
+            'held_low_confidence': held_low_confidence,
             'errors': errors,
             'guard_error': guard_errors,
             'strategies': dict(strategy_counts),
@@ -1572,6 +1791,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
         },
         'cooldown': cooldown_meta,
         'market_research': market_cache,
+        'market_by_sku': market_by_sku,
         'results': results,
         'changed_rows': changed_rows,
     }
