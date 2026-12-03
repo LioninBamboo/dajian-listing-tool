@@ -334,7 +334,14 @@ class SalesHealthChecker:
 
             cost = p.get('total_cost', 0)
             current_price = p.get('selling_price', 0)
-            market_avg = market_data.get(p.get('category_id', ''), {}).get('avg_price', 0)
+            # Reports since 2026-12-02 carry per-SKU comparables; older ones were
+            # category-wide averages (misleading across mixed categories).
+            by_sku = market_data.get('_by_sku') or {}
+            if by_sku:
+                sku_mkt = by_sku.get(sku) or {}
+                market_avg = sku_mkt.get('avg_price', 0) if sku_mkt.get('reliable') else 0
+            else:
+                market_avg = market_data.get(p.get('category_id', ''), {}).get('avg_price', 0)
 
             diagnosis = {
                 'sku': sku,
@@ -544,7 +551,10 @@ class SalesHealthChecker:
         try:
             with open(latest, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            cache = data.get('market_research', {})
+            if data.get('market_by_sku'):
+                cache = {'_by_sku': data['market_by_sku']}
+            else:
+                cache = data.get('market_research', {})
             log.info(f"加载市场价格缓存: {latest.name} ({len(cache)} categories)")
         except Exception as e:
             log.warning(f"加载市场缓存失败: {e}")
