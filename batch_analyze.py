@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """批量分析所有 COLLECTED 状态的产品"""
+import atexit
 import os
 import sys
 sys.path.insert(0, '.')
@@ -38,19 +39,85 @@ CATEGORY_MATCHER = create_category_matcher(os.getenv("EBAY_ENVIRONMENT", "PRODUC
 def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
-def main():
+def _acquire_analyze_lock(wait_secs: int = 300):
+    """Best-effort PID/mtime file lock preventing concurrent batch_analyze SQLite races."""
+    import time
+    from pathlib import Path
+
+    lock_path = Path(__file__).resolve().parent / "logs" / "_batch_analyze.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.time() + wait_secs
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode("ascii"))
+            os.close(fd)
+            return lock_path
+        except FileExistsError:
+            stale = False
+            try:
+                raw_pid = lock_path.read_text(encoding="utf-8").strip()
+                age = time.time() - lock_path.stat().st_mtime
+                pid_int = int(raw_pid) if raw_pid.isdigit() else 0
+                if age > 7200:
+                    stale = True
+                elif pid_int > 0 and sys.platform == "win32":
+                    import ctypes
+                    handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid_int)
+                    if not handle:
+                        stale = True
+                    else:
+                        ctypes.windll.kernel32.CloseHandle(handle)
+            except Exception:
+                stale = False
+            if stale:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+                except Exception:
+                    pass
+            if time.time() >= deadline:
+                print("⚠️ batch_analyze lock timeout, proceeding safely...")
+                return None
+            time.sleep(5)
+
+
+def _release_analyze_lock(lock_path) -> None:
+    try:
+        lock_path.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="批量分析 COLLECTED 状态产品")
+    parser.add_argument("--limit", type=int, default=0, help="最多分析条数 (0=全部)")
+    parser.add_argument("--sku-list", type=str, default="", help="指定逗号分隔 SKU")
+    args, _ = parser.parse_known_args(argv)
+
     if not QWEN_KEY:
         print("❌ QWEN_API_KEY 未设置")
         sys.exit(1)
 
+    lock_path = _acquire_analyze_lock()
+    if lock_path is not None:
+        # Released at interpreter exit (normal return, sys.exit or exception);
+        # a hard kill leaves a stale lock that _acquire_analyze_lock reaps.
+        atexit.register(_release_analyze_lock, lock_path)
+
     qwen = QwenOptimizer(api_key=QWEN_KEY)
 
-    # 获取所有 COLLECTED 状态的产品（先只取 id/sku，避免一行损坏拖垮整批）
-    candidates = (
-        db.query(CollectedProduct.id, CollectedProduct.sku)
-        .filter_by(status='COLLECTED')
-        .all()
-    )
+    # 获取 COLLECTED 状态的产品（先只取 id/sku，避免一行损坏拖垮整批）
+    query = db.query(CollectedProduct.id, CollectedProduct.sku).filter_by(status='COLLECTED')
+    if args.sku_list:
+        wanted = [s.strip() for s in args.sku_list.split(",") if s.strip()]
+        if wanted:
+            query = query.filter(CollectedProduct.sku.in_(wanted))
+    if args.limit and args.limit > 0:
+        query = query.limit(args.limit)
+    candidates = query.all()
 
     if not candidates:
         print("✅ 没有需要处理的 COLLECTED 状态产品")
