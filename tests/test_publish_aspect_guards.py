@@ -1940,3 +1940,21 @@ def test_resolve_path_uses_blacklist_categories_path_when_cache_missing(monkeypa
         blacklist_path=str(blacklist),
     )
     assert path == "eBay Motors > Other Vehicles & Trailers > Trailers"
+
+
+def test_foldable_feature_matches_collapsible_and_appends_to_features() -> None:
+    assert value_supported_by_source("Foldable", "Collapsible Dog Ramp")
+    assert value_supported_by_source("Foldable", "Folding Potting Bench")
+
+    aspects = {"Features": ["Telescopic"]}
+    removed = guard_unsourced_aspects(
+        aspects,
+        source_text="Collapsible Telescopic Aluminum Dog Ramp",
+        expected_values_by_name={"Features": "Foldable"},
+        draft_aspects={"Features": ["Folding", "Telescopic"]},
+    )
+
+    assert "Features=Foldable" not in removed
+    assert "Telescopic" in aspects["Features"]
+    assert "Foldable" in aspects["Features"]
+

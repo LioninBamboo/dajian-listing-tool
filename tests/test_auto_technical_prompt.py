@@ -286,3 +286,68 @@ class TestMainStoreToolTheme:
         )
         assert "#0d1b2a" in kept_furniture and "#d4af37" in kept_furniture
         assert "#ff5722" not in kept_furniture
+
+    def test_wire_shelving_uses_tool_gold_layout_under_inventory_4000_chars(self):
+        from src.services.auto_technical_prompt import (
+            build_tool_gold_description,
+            is_tool_product,
+            looks_like_tool_gold_template,
+        )
+        from src.utils.listing_quality_gate import normalize_generated_listing
+
+        assert is_tool_product("6-Tier 6000 lbs Capacity NSF Metal Wire Shelving Unit") is True
+
+        html_out = build_tool_gold_description(
+            title="6-Tier 6000 lbs Capacity NSF Metal Wire Shelving Unit",
+            source_description="Heavy-duty commercial wire rack. " + ("Extra long spec detail. " * 40),
+            attributes={"Material": "Steel", "Capacity": "6000 lbs"},
+            specs={
+                "Assembled Length (in.)": "48",
+                "Assembled Width (in.)": "20",
+                "Assembled Height (in.)": "84",
+                "Product Weight (lbs.)": "95",
+            },
+            aspects={
+                "Type": ["Wire Shelving Unit"],
+                "Material": ["Steel"],
+                "Load Capacity": ["6000 lbs"],
+                "Item Length": ["48.0 in"],
+                "Item Width": ["20.0 in"],
+                "Item Height": ["84.0 in"],
+                "Item Weight": ["95.0 lbs"],
+            },
+            profile=StoreProfile(),
+            features=[
+                "HIGH CAPACITY: Holds up to 6000 lbs total static load.",
+                "STEEL FRAME: Heavy-duty steel posts lock securely in garage or shop use.",
+                "ADJUSTABLE TIERS: Wire shelf levels adjust in 1-inch increments.",
+                "OPEN WIRE DESIGN: Ventilated steel shelving keeps workshop tools visible.",
+                "FAST SETUP: Snap-fit post sleeves allow quick rack assembly.",
+                "VEHICLE FIT: Universal - verify eBay compatibility table.",  # must be stripped!
+            ],
+        )
+        assert looks_like_tool_gold_template(html_out)
+        assert "verify eBay compatibility" not in html_out
+        assert "PACKAGE INCLUDES" in html_out
+        assert "Dimensions (L × W × H)" in html_out
+        assert "Assembly Required" not in html_out
+        assert html_out.count("<b>") >= 10  # 5 key-feature labels + >=5 spec values
+        assert len(html_out) <= 3880
+
+        # Ensure normalize_generated_listing strips Assembly Required, keeps dark-zebra table, and stays <= 3950 chars
+        norm = normalize_generated_listing(
+            {"title": "6-Tier 6000 lbs Capacity NSF Metal Wire Shelving Unit", "description": html_out,
+             "aspects": {"Type": ["Wire Shelving Unit"], "Material": ["Steel"], "Assembly Required": ["Yes"],
+                         "Finish": ["Chrome"], "Color": ["Silver"], "Capacity": ["6000 lbs"], "Number of Tiers": ["6"],
+                         "Item Length": ["48.0 in"], "Item Width": ["20.0 in"], "Item Height": ["84.0 in"], "Item Weight": ["95.0 lbs"]}},
+            source_title="6-Tier 6000 lbs Capacity NSF Metal Wire Shelving Unit",
+            source_description="Heavy-duty steel shelving rack. Assembly required.",
+            attributes={"Material": "Steel"},
+            specs={"Assembled Length (in.)": "48", "Assembled Width (in.)": "20", "Assembled Height (in.)": "84"},
+        )
+        d = norm["description"]
+        assert looks_like_tool_gold_template(d)
+        assert "#fafafa" not in d
+        assert "Assembly Required" not in d
+        assert "Assembly Required" not in norm["aspects"]
+        assert len(d) < 4000

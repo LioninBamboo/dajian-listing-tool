@@ -320,6 +320,10 @@ _KITCHEN_ISLAND_TITLE_RE = re.compile(
     r"\b(?:kitchen\s+island|kitchen\s+cart|prep\s+station|baker(?:'s)?\s+rack)\b",
     re.IGNORECASE,
 )
+_LIGHTING_FIXTURE_TITLE_RE = re.compile(
+    r"\b(?:chandeliers?|pendant\s+(?:lights?|lamps?|fixtures?)|ceiling\s+(?:lights?|lamps?|fixtures?)|wall\s+sconces?)\b",
+    re.IGNORECASE,
+)
 _SPORTS_KEEP_RE = re.compile(
     r"\b(?:treadmill|golf\s+mat|putting\s+(?:green|mat)|ping[\s-]*pong\s+table|"
     r"table\s+tennis)\b",
@@ -427,6 +431,10 @@ _HEAD_NOUN_SUGGESTED_LEAF: dict[str, tuple[str, str, str]] = {
     "tv stand": ("20488", "tv_stand", "high"),
     "media console": ("20488", "tv_stand", "high"),
     "entertainment center": ("20488", "tv_stand", "high"),
+    "chandelier": ("117503", "lighting", "high"),
+    "pendant light": ("117503", "lighting", "high"),
+    "pendant fixture": ("117503", "lighting", "high"),
+    "ceiling light fixture": ("117503", "lighting", "high"),
     "kitchen island": ("260157", "kitchen_island", "high"),
     "kitchen island cart": ("260157", "kitchen_island", "high"),
     "medicine cabinet": ("176991", "medicine", "high"),
@@ -534,6 +542,7 @@ _SUGGESTION_LEAF_FAMILY: dict[str, str] = {
     "262980": "bench",
     "88057": "desk",
     "20744": "dog_beds",
+    "117503": "lighting",
 }
 
 _TOOL_APPLIANCE_TOY_FAMILIES = frozenset(
@@ -628,7 +637,16 @@ def _looks_like_tool_title(title: str) -> bool:
 
 
 def _looks_like_kitchen_island_title(title: str) -> bool:
-    return bool(_KITCHEN_ISLAND_TITLE_RE.search(as_safe_text(title)))
+    hay = as_safe_text(title)
+    if not hay or _LIGHTING_FIXTURE_TITLE_RE.search(hay):
+        return False
+    if re.search(
+        r"\b(?:for|over|above)\s+(?:a\s+|the\s+)?kitchen\s+island\b",
+        hay,
+        re.IGNORECASE,
+    ):
+        return False
+    return bool(_KITCHEN_ISLAND_TITLE_RE.search(hay))
 
 
 def _looks_like_grill_table_title(title: str) -> bool:
@@ -2098,6 +2116,10 @@ _PRODUCT_TYPE_ROWS: tuple[tuple[str, str, tuple[str, ...], bool], ...] = (
     ("bathroom vanity", "vanity", ("Home & Garden",), False),
     ("makeup vanity", "vanity", ("Home & Garden",), False),
     ("vanity table", "vanity", ("Home & Garden",), False),
+    ("linear chandelier", "lighting", ("Home & Garden",), False),
+    ("pendant light", "lighting", ("Home & Garden",), False),
+    ("pendant fixture", "lighting", ("Home & Garden",), False),
+    ("chandelier", "lighting", ("Home & Garden",), False),
     ("kitchen island", "kitchen_island", ("Home & Garden",), False),
     ("office chair", "chair", ("Home & Garden", "Business & Industrial"), False),
     ("support chair", "chair", ("Home & Garden", "Business & Industrial"), False),
@@ -2176,6 +2198,14 @@ _CATEGORY_ID_FAMILY: dict[str, str] = {
     "88057": "desk",
     "303": "hand_tool",
     "184155": "hand_tool",
+    "178973": "cutting_tool",
+    "71268": "hedge_trimmer",
+    "75680": "router_table",
+    "30543": "tool_shelving",
+    "130145": "wall_tool_rack",
+    "184653": "air_tool",
+    "30506": "air_compressor",
+    "260241": "workshop_equip",
     "65530": "dolly",
     "130147": "dolly",
     "43593": "rv_jack",
@@ -2205,6 +2235,7 @@ _CATEGORY_ID_FAMILY: dict[str, str] = {
     "66743": "set",
     "20580": "mirror",
     "38221": "fireplace",
+    "117503": "lighting",
 }
 
 _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
@@ -2214,6 +2245,8 @@ _NAME_FAMILY_LABELS: tuple[tuple[str, str], ...] = (
     ("trailer hitches", "hitch"),
     ("ramps and stairs", "pet_ramp"),
     ("cages and crates", "dog_crate"),
+    ("chandeliers & ceiling fixtures", "lighting"),
+    ("chandeliers and ceiling fixtures", "lighting"),
     ("bathroom cabinets", "bathroom_cabinet"),
     ("vanities and makeup tables", "vanity"),
     ("tv stands and entertainment units", "tv_stand"),
@@ -2255,6 +2288,7 @@ _FAMILY_COMPAT_ONE_WAY = {
     ("cabinet", "bathroom_cabinet"),
     ("dolly", "hand_tool"),
     ("air_tool", "air_compressor"),
+    ("tool_stand", "rv_jack"),
 }
 
 _LEAF_CONFLICTS = {

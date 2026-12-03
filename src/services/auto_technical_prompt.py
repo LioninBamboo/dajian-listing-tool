@@ -35,6 +35,7 @@ AUTO_MODE_TOOL = "tool"
 TOOL_TAGLINE = "WORKSHOP · GARAGE · TOOLS & EQUIPMENT"
 TOOL_THEME_PALETTE: Dict[str, str] = {
     "brand_tagline": TOOL_TAGLINE,
+    "template_style": "auto_technical",
     "theme_banner_from": "#14161a",
     "theme_banner_to": "#2b2f33",
     "theme_accent": "#ff5722",
@@ -46,10 +47,10 @@ TOOL_THEME_PALETTE: Dict[str, str] = {
 # Garage / workshop TOOL signals. Specific multi-word tool nouns come first so
 # items like "router table" or "mechanic stool" beat generic furniture exclusions.
 _TOOL_SIGNALS = (
-    "floor jack", "hydraulic jack", "bottle jack", "scissor jack", "jack stand",
+    "floor jack", "hydraulic jack", "bottle jack", "scissor jack", "farm jack", "jack stand",
     "impact wrench", "impact driver", "torque wrench", "socket set", "socket wrench",
     "ratchet", "breaker bar", "wrench set", "spanner", "pliers", "screwdriver set",
-    "drill", "grinder", "polisher", "pressure washer", "air compressor",
+    "drill", "grinder", "belt sander", "disc sander", "polisher", "pressure washer", "air compressor",
     "creeper", "mechanic stool", "car ramp", "service ramp", "engine hoist", "engine stand",
     "oil filter wrench", "oil extractor", "fluid extractor", "obd", "code reader",
     "scan tool", "multimeter", "tire inflator", "lug wrench", "torque multiplier",
@@ -58,8 +59,8 @@ _TOOL_SIGNALS = (
     "shop press", "bolt cutter", "wire cutter", "hedge trimmer", "chainsaw",
     "leaf blower", "log splitter", "drum lifter", "hand truck", "movers dolly",
     "furniture dolly", "workbench", "work bench", "support pole", "3rd hand",
-    "tire rack", "garage storage rack", "overhead garage storage", "pegboard",
-    "welder", "welding", "jerry can", "jerry fuel can", "backwash hose", "lay flat hose",
+    "tire rack", "garage storage rack", "overhead garage storage", "wire shelving",
+    "pegboard", "welder", "welding", "jerry can", "jerry fuel can", "backwash hose", "lay flat hose",
 )
 
 # Furniture / decor / outdoor living items that must stay on the classic furniture
@@ -407,14 +408,18 @@ def _hero_band(aspects: Mapping[str, Any]) -> str:
 # Curated core order — the ~10 specs a parts buyer actually scans. Rows are
 # emitted in this order first, then any remaining specs, capped at _SPEC_MAX.
 _SPEC_CORE_ORDER = (
-    "Type", "Hitch Class", "Class", "Fitment Type", "Placement on Vehicle",
-    "Material", "Finish",
-    "Max Gross Trailer Weight", "Maximum Weight Capacity", "Load Capacity",
-    "Weight Carrying Capacity",
-    "Receiver Size", "Drive Size", "Power Source",
-    "Dimensions (L × W × H)", "Item Weight",
-    "Tongue Weight", "Number of Pieces", "Mounting",
-    "Manufacturer Warranty", "Warranty",
+    "Type", "Dimensions (L × W × H)", "Item Weight", "Material", "Main Material",
+    "Finish", "Color", "Main Color",
+    "Power Source", "Engine Displacement", "Cutting Capacity", "Blade Length",
+    "Capacity", "Tank Capacity", "Load Capacity", "Weight Capacity", "Maximum Weight Capacity",
+    "Maximum Load Capacity", "Number of Tiers", "Compatibility", "Compatible Model",
+    "Hitch Class", "Class", "Fitment Type", "Placement on Vehicle",
+    "Max Gross Trailer Weight", "Weight Carrying Capacity",
+    "Receiver Size", "Drive Size",
+    "Tongue Weight", "Number of Pieces", "Mounting", "Foldable",
+    "Wheels Included", "Wheel Size (in.)", "Adjustable Height",
+    "Indoor/Outdoor Use", "Indoor/Outdoor", "Primary Use", "Application",
+    "Assembly Required", "Manufacturer Warranty", "Warranty", "MPN",
 )
 _SPEC_MAX = 10
 _DIM_UNIT_RE = re.compile(r"[0-9.]+")
@@ -457,14 +462,15 @@ def _combine_dimensions(norm: Dict[str, str]) -> None:
     norm["Dimensions (L × W × H)"] = f"{' × '.join(nums)} {unit}".strip()
 
 
-def _spec_block(aspects: Mapping[str, Any], max_rows: int = _SPEC_MAX) -> str:
+def _spec_block(aspects: Mapping[str, Any], max_rows: int = _SPEC_MAX, *, compact: bool = False) -> str:
     """Deterministic HIGH-CONTRAST specifications table built from item specifics.
 
     The LLM cannot be trusted to keep dark text off dark fills, so the spec table
     — the part buyers actually scan — is rendered in code: dark header + white
     text, alternating white / #f6f7f9 rows, grey labels, bold dark values. Curated
     to the core specs (``max_rows``, default 10), with dimension rows folded into
-    one. A smaller cap keeps the block light for the Inventory API's 4000-char limit.
+    one. ``compact=True`` omits redundant per-cell font declarations so 8–10 rows
+    plus full KEY FEATURES fit comfortably under eBay's 4000-char Inventory cap.
     """
     norm: Dict[str, str] = {}
     for key, value in (aspects or {}).items():
@@ -478,6 +484,16 @@ def _spec_block(aspects: Mapping[str, Any], max_rows: int = _SPEC_MAX) -> str:
         if val:
             norm[k] = val
 
+    if compact:
+        for alias, canonical in (("Main Material", "Material"), ("Main Color", "Color")):
+            if alias in norm:
+                val = norm.pop(alias)
+                norm.setdefault(canonical, val)
+        for noisy in ("Package Weight (lbs.)", "Custom Bundle", "Department", "Age Group", "Product Line"):
+            norm.pop(noisy, None)
+        if "Item Weight" in norm:
+            norm.pop("Product Weight (lbs.)", None)
+
     _combine_dimensions(norm)
 
     order = {name: i for i, name in enumerate(_SPEC_CORE_ORDER)}
@@ -486,6 +502,25 @@ def _spec_block(aspects: Mapping[str, Any], max_rows: int = _SPEC_MAX) -> str:
     if not rows:
         return ""
     body = ""
+    if compact:
+        for i, (k, v) in enumerate(rows):
+            tr_attr = ' style="background:#f6f7f9"' if i % 2 else ""
+            body += (
+                f"<tr{tr_attr}>"
+                f'<td style="border-bottom:1px solid #e5e7eb;color:#6b7280;width:42%">{k}</td>'
+                f'<td style="border-bottom:1px solid #e5e7eb;color:#14161a"><b>{v}</b></td>'
+                "</tr>"
+            )
+        return (
+            '<div style="margin-top:20px">'
+            '<h3 style="margin:0 0 10px;font-size:15px;font-weight:800;letter-spacing:1px;'
+            'text-transform:uppercase;color:#ff5722;border-bottom:1px solid #e5e7eb;padding-bottom:6px">Specifications</h3>'
+            '<table cellpadding="10" cellspacing="0" style="width:100%;border-collapse:collapse;font:14px Arial,sans-serif">'
+            '<tr style="background:#1f2329">'
+            '<th align="left" style="padding:10px;color:#fff;font-size:13px;letter-spacing:.5px">ATTRIBUTE</th>'
+            '<th align="left" style="padding:10px;color:#fff;font-size:13px;letter-spacing:.5px">VALUE</th>'
+            f"</tr>{body}</table></div>"
+        )
     for i, (k, v) in enumerate(rows):
         bg = "#ffffff" if i % 2 == 0 else "#f6f7f9"
         body += (
@@ -535,7 +570,12 @@ def _normalize_aspects(aspects: Any) -> Dict[str, list]:
 
 
 def finalize_auto_technical_listing(
-    data: Mapping[str, Any], profile: Any, mode: str = AUTO_MODE_FITMENT
+    data: Mapping[str, Any],
+    profile: Any,
+    mode: str = AUTO_MODE_FITMENT,
+    *,
+    include_hero: bool = True,
+    max_spec_rows: int = _SPEC_MAX,
 ) -> Dict[str, Any]:
     """Deterministic post-processing for an auto-parts / tool LLM result.
 
@@ -569,13 +609,13 @@ def finalize_auto_technical_listing(
     brand_l = str(getattr(profile, "brand_name", "") or "").lower()
     has_banner = bool(brand_l) and brand_l in html.unescape(description).lower()
     if description and banner and not has_banner:
-        hero = _hero_band(aspects)
+        hero = _hero_band(aspects) if include_hero else ""
         head = f"{banner}\n{hero}" if hero else banner
         description = f"{head}\n{description}"
 
     # Inject the deterministic high-contrast spec table (once) before the footer,
     # so the buyer-critical specs are always legible regardless of the LLM.
-    spec = _spec_block(aspects)
+    spec = _spec_block(aspects, max_rows=max_spec_rows)
     if description and spec and "<th" not in description:
         description = f"{description}\n{spec}"
 
@@ -627,6 +667,29 @@ def looks_like_gold_template(description: str) -> bool:
         and "attribute" in lowered
         and "ships from us warehouse" in lowered
         and not any(marker in lowered for marker in _FURNITURE_DECOR_MARKERS)
+        and not _ASSEMBLY_RE.search(value)
+    )
+
+
+def looks_like_tool_gold_template(description: str, profile: Any = None) -> bool:
+    """True when HTML matches Main's Aqua industrial tool gold template (not furniture shell)."""
+    value = str(description or "")
+    lowered = html.unescape(value).lower()
+    brand = str(getattr(profile, "brand_name", "AquaVerve") or "AquaVerve").strip().lower()
+    return (
+        not looks_like_furniture_shell(value)
+        and brand in lowered
+        and "workshop" in lowered
+        and "key features" in lowered
+        and "package includes" in lowered
+        and "specifications" in lowered
+        and "#1f2329" in value
+        and "#ff5722" in lowered
+        and "attribute" in lowered
+        and "ships from us warehouse" in lowered
+        and "#d4af37" not in lowered
+        and "#0d1b2a" not in lowered
+        and "border-radius:8px;padding:14px" not in value
         and not _ASSEMBLY_RE.search(value)
     )
 
@@ -784,35 +847,134 @@ def build_package_lines_without_bom(
     return [f"1 x {base_type or 'Item'}"]
 
 
+_VEHICLE_COPY_RE = re.compile(
+    r"\b(?:vehicle\s+fit|verify\s+the\s+ebay\s+compatibility|compatibility\s+table|"
+    r"placement\s+on\s+vehicle|fitment\s+type|factory-style\s+trims)\b",
+    re.IGNORECASE,
+)
+
+
+_FEATURE_LABEL_RULES = (
+    (re.compile(r"\b(?:capacit\w*|lbs?|pounds?|load|gallon|liter|ton)\b", re.I), "Capacity"),
+    (re.compile(r"\b(?:inch|width|height|length|depth|dimension|stroke|mm)\b", re.I), "Dimensions"),
+    (re.compile(r"\b(?:steel|aluminum|aluminium|alloy|forged|metal|frame|heavy[- ]duty)\b", re.I), "Construction"),
+    (re.compile(r"\b(?:finish|powder|anodized|rust|corrosion|coated|coating)\b", re.I), "Finish"),
+    (re.compile(r"\b(?:wall[- ]mount|ceiling|mount\w*|wheel|wheels|portable|handle|foldable|rolling)\b", re.I), "Mobility & Mount"),
+    (re.compile(r"\b(?:safety|valve|closed[- ]loop|protection|lock\w*|grip|non[- ]slip|quiet|vibration)\b", re.I), "Operation & Safety"),
+)
+
+
+def _trim_sentence_detail(detail: str, max_chars: int = 160) -> str:
+    """Keep complete sentences within ``max_chars`` when compacting."""
+    text = re.sub(r"\s+", " ", str(detail or "")).strip()
+    if len(text) <= max_chars:
+        return text if text.endswith((".", "!", "?")) else text + "."
+    sentences = re.findall(r"[^.!?]+[.!?]+(?=\s|$)", text)
+    out = ""
+    for sent in sentences:
+        cand = (out + " " + sent.strip()).strip()
+        if len(cand) > max_chars:
+            break
+        out = cand
+    if out:
+        return out
+    cut = text[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (cut or text[:max_chars]) + "."
+
+
+def _parse_feature_pair(raw: Any, fallback_index: int, *, compact: bool = False) -> Optional[tuple[str, str]]:
+    text = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    text = re.sub(r"\s+", " ", html.unescape(text)).strip().rstrip(".")
+    if not text or len(text) < 10:
+        return None
+    low = text.lower()
+    if any(marker in low for marker in _FURNITURE_DECOR_MARKERS) or _VEHICLE_COPY_RE.search(text):
+        return None
+    if ":" in text[:48]:
+        raw_label, detail = text.split(":", 1)
+        label = raw_label.strip(" -–—*")
+        detail = detail.strip()
+        if label and detail and 2 <= len(label) <= 36:
+            lbl = label.title() if label.isupper() else label
+            body = _trim_sentence_detail(detail) if compact else (detail + ".")
+            return lbl, body
+    inferred = ""
+    for pattern, rule_label in _FEATURE_LABEL_RULES:
+        if pattern.search(text):
+            inferred = rule_label
+            break
+    fallback_labels = ("Highlight", "Performance", "Design", "Operation", "Utility")
+    label = inferred or fallback_labels[fallback_index % len(fallback_labels)]
+    body = _trim_sentence_detail(text) if compact else (text + ".")
+    return label, body
+
+
 def _auto_middle_html(
     *,
     title: str,
     source_description: str,
     aspects: Mapping[str, Any],
     mode: str,
+    features_input: Optional[list[str]] = None,
+    box_label: Optional[str] = None,
+    suppress_fitment: bool = False,
+    fallback_single_package: bool = False,
+    max_snippet_chars: int = _SNIPPET_MAX,
+    max_features: int = 6,
+    compact: bool = False,
 ) -> str:
     """Source-grounded middle prose. Banner/table/footer come from finalize."""
     safe_title = html.escape((title or "").strip().rstrip("."))
     intro = (
-        f'<p style="margin:0 0 14px;font-size:14px;color:#14161a;line-height:1.7;">'
-        f"{safe_title}.</p>"
+        f'<p style="margin:0 0 12px">{safe_title}.</p>'
+        if compact
+        else (
+            f'<p style="margin:0 0 14px;font-size:14px;color:#14161a;line-height:1.7;">'
+            f"{safe_title}.</p>"
+        )
     )
     features: list[tuple[str, str]] = []
-    material = _first_aspect_value(aspects, "Material")
+    seen_labels: set[str] = set()
+    for idx, raw_feat in enumerate(features_input or ()):
+        parsed = _parse_feature_pair(raw_feat, idx, compact=compact)
+        if not parsed:
+            continue
+        lbl_key = parsed[0].strip().lower()
+        if lbl_key in seen_labels:
+            fallback_cycle = ("Highlight", "Performance", "Design", "Operation", "Utility")
+            alt_lbl = next((lbl for lbl in fallback_cycle if lbl.lower() not in seen_labels), "")
+            if not alt_lbl:
+                continue
+            parsed = (alt_lbl, parsed[1])
+            lbl_key = alt_lbl.lower()
+        seen_labels.add(lbl_key)
+        features.append(parsed)
+        if len(features) >= max_features:
+            break
+
+    material = _first_aspect_value(aspects, "Material", "Main Material", "Frame Material")
     finish = _first_aspect_value(aspects, "Finish")
-    fitment = _first_aspect_value(aspects, "Fitment Type")
-    placement = _first_aspect_value(aspects, "Placement on Vehicle")
+    fitment = "" if suppress_fitment else _first_aspect_value(aspects, "Fitment Type")
+    placement = "" if suppress_fitment else _first_aspect_value(aspects, "Placement on Vehicle")
+    power_src = _first_aspect_value(aspects, "Power Source")
+    capacity = _first_aspect_value(aspects, "Load Capacity", "Weight Capacity", "Maximum Weight Capacity", "Tank Capacity", "Capacity")
     item_type = _first_aspect_value(aspects, "Type")
-    if fitment:
+
+    if fitment and "vehicle fit" not in seen_labels:
         features.append(("Vehicle Fit", fitment))
-    if placement:
+    if placement and "placement" not in seen_labels:
         features.append(("Placement", placement))
-    if material:
+    if material and "material" not in seen_labels and "construction" not in seen_labels and len(features) < 5:
         features.append(("Material", material))
-    if finish:
+    if finish and "finish" not in seen_labels and len(features) < 5:
         features.append(("Finish", finish))
-    if item_type and len(features) < 4:
+    if power_src and "power source" not in seen_labels and len(features) < 5 and not power_src.lower().startswith("none") and power_src.lower() != "does not apply":
+        features.append(("Power Source", power_src))
+    if capacity and "capacity" not in seen_labels and "load capacity" not in seen_labels and len(features) < 5:
+        features.append(("Capacity", capacity))
+    if item_type and "type" not in seen_labels and len(features) < 4:
         features.append(("Type", item_type))
+
     bom_lines = extract_source_bom_lines(source_description)
     source_plain = html.unescape(source_description or "")
     source_plain = re.sub(r"<[^>]+>", " ", source_plain)
@@ -820,17 +982,21 @@ def _auto_middle_html(
     if bom_lines and len(features) < 5:
         # Full supplier BOM — never mid-word truncate multi-item kits.
         features.append(("Source Spec", "; ".join(bom_lines)))
-    elif source_plain and len(features) < 5:
-        snippet = whole_sentence_snippet(source_plain)
+    elif source_plain and max_snippet_chars > 0 and len(features) < 5 and "source spec" not in seen_labels:
+        snippet = whole_sentence_snippet(source_plain, max_chars=max_snippet_chars)
         if snippet and not any(marker in snippet.lower() for marker in _FURNITURE_DECOR_MARKERS):
             features.append(("Source Spec", snippet))
+
     items = []
-    for label, detail in features[:6]:
-        items.append(
-            '<p style="margin:0 0 12px 0;font-size:14px;color:#14161a;line-height:1.7;">'
-            f"<strong>{html.escape(label)}:</strong> {html.escape(detail)}</p>"
-        )
-    box_label = "WHAT'S IN THE BOX" if mode == AUTO_MODE_TOOL else "PACKAGE INCLUDES"
+    for label, detail in features[:max_features]:
+        if compact:
+            items.append(f'<p style="margin:0 0 10px"><b>{html.escape(label)}:</b> {html.escape(detail)}</p>')
+        else:
+            items.append(
+                '<p style="margin:0 0 12px 0;font-size:14px;color:#14161a;line-height:1.7;">'
+                f"<strong>{html.escape(label)}:</strong> {html.escape(detail)}</p>"
+            )
+    resolved_box = box_label or ("WHAT'S IN THE BOX" if mode == AUTO_MODE_TOOL else "PACKAGE INCLUDES")
     if bom_lines:
         package_html = "<br/>".join(html.escape(line) for line in bom_lines)
     else:
@@ -838,10 +1004,14 @@ def _auto_middle_html(
             title=title, item_type=item_type, aspects=aspects, source_description=source_description
         )
         if pkg_lines is None:
-            raise ValueError(
-                "package includes cannot be expanded honestly (set/kit with no source count)"
-            )
+            if fallback_single_package:
+                pkg_lines = [f"1 x {(item_type or 'Tool Unit').split(',')[0].strip()}"]
+            else:
+                raise ValueError(
+                    "package includes cannot be expanded honestly (set/kit with no source count)"
+                )
         package_html = "<br/>".join(html.escape(line) for line in pkg_lines)
+    pkg_style = ' style="margin:0"' if compact else ' style="margin:0;font-size:14px;color:#14161a;line-height:1.7;"'
     return (
         "<div>"
         f"{intro}"
@@ -849,10 +1019,142 @@ def _auto_middle_html(
         'letter-spacing:.5px;border-bottom:1px solid #e5e7eb;padding-bottom:6px;margin:0 0 12px 0;">'
         "KEY FEATURES</div>"
         f"{''.join(items)}"
-        f'<div style="font-size:15px;font-weight:bold;color:#14161a;margin:16px 0 8px 0;">{box_label}</div>'
-        f'<p style="margin:0;font-size:14px;color:#14161a;line-height:1.7;">{package_html}</p>'
+        f'<div style="font-size:15px;font-weight:bold;color:#14161a;margin:16px 0 8px 0;">{html.escape(resolved_box)}</div>'
+        f"<p{pkg_style}>{package_html}</p>"
         "</div>"
     )
+
+
+def extract_description_feature_lines(
+    description: str,
+    fallback_features: Any = None,
+    source_description: str = "",
+) -> list[str]:
+    """Recover clean English feature lines without furniture filler."""
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(line: str) -> None:
+        cleaned_line = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", str(line or "")))).strip()
+        if len(cleaned_line) < 10:
+            return
+        low = cleaned_line.lower()
+        if any(mk in low for mk in _FURNITURE_DECOR_MARKERS) or _VEHICLE_COPY_RE.search(cleaned_line):
+            return
+        if low.startswith(("specifications", "dimensions", "assembly required", "package weight")):
+            return
+        key = re.sub(r"[^a-z0-9]+", "", low)[:48]
+        if key and key not in seen:
+            seen.add(key)
+            lines.append(cleaned_line)
+
+    if isinstance(fallback_features, list):
+        for item in fallback_features:
+            _add(str(item))
+    if len(lines) >= 4:
+        return lines[:5]
+
+    for blob in (str(description or ""), str(source_description or "")):
+        if not blob.strip():
+            continue
+        head_part = blob.split("PACKAGE INCLUDES", 1)[0] if "PACKAGE INCLUDES" in blob else blob
+        for m in re.finditer(r"<p[^>]*>\s*<(?:strong|b)>([^<]+)</(?:strong|b)>\s*(.*?)</p>", head_part, re.I | re.S):
+            lbl = html.unescape(m.group(1)).strip().rstrip(":")
+            val = re.sub(r"<[^>]+>", " ", m.group(2))
+            val = re.sub(r"\s+", " ", html.unescape(val)).strip()
+            if lbl and val and lbl.lower() not in {"source spec", "package includes", "assembly required"}:
+                _add(f"{lbl}: {val}")
+        for m in re.finditer(r"<li[^>]*>(.*?)</li>", blob, re.I | re.S):
+            _add(m.group(1))
+        plain = html.unescape(re.sub(r"<[^>]+>", "\n", blob))
+        for raw_line in plain.splitlines():
+            line_s = re.sub(r"\s+", " ", raw_line).strip()
+            if re.match(r"^[A-Z0-9][A-Z0-9 \-/&]{2,36}:\s+\S+", line_s):
+                _add(line_s)
+        if len(lines) >= 5:
+            break
+    return lines[:5]
+
+
+def build_tool_gold_description(
+    *,
+    title: str,
+    source_description: str = "",
+    attributes: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    aspects: Optional[Mapping[str, Any]] = None,
+    profile: Any = None,
+    features: Optional[list[str]] = None,
+    max_html_chars: int = 3880,
+) -> str:
+    """Render Main-store tools in the AquaRides gold chrome cleanly under 4000 chars."""
+    if profile is None:
+        from src.utils.store_profile import get_store_profile
+
+        profile = get_store_profile()
+    eff_profile = resolve_effective_listing_profile(
+        profile,
+        title=title,
+        description=source_description,
+        attributes=attributes,
+        specs=specs,
+    )
+    clean_aspects = _normalize_aspects(aspects)
+    clean_aspects.pop("Assembly Required", None)
+    clean_aspects.pop("Assembly Status", None)
+    try:
+        from src.utils.listing_quality_gate import _fill_measurement_aspects
+
+        _fill_measurement_aspects(clean_aspects, {**(attributes or {}), **(specs or {})})
+    except Exception:
+        pass
+    clean_aspects.pop("Assembly Required", None)
+    clean_aspects.pop("Assembly Status", None)
+
+    resolved_features = extract_description_feature_lines(
+        source_description or "",
+        fallback_features=features,
+        source_description=source_description or "",
+    )
+    budget = max_html_chars
+    banner = _banner_block(eff_profile)
+    footer = _footer_block(eff_profile)
+    rendered = ""
+    for row_cap, snip_cap, feat_cap in (
+        (10, 180, 5),
+        (9, 140, 5),
+        (8, 0, 5),
+        (7, 0, 5),
+        (7, 0, 4),
+        (6, 0, 4),
+        (5, 0, 3),
+    ):
+        middle = _auto_middle_html(
+            title=title,
+            source_description=source_description,
+            aspects=clean_aspects,
+            mode=AUTO_MODE_TOOL,
+            features_input=resolved_features,
+            box_label="PACKAGE INCLUDES",
+            suppress_fitment=True,
+            fallback_single_package=True,
+            max_snippet_chars=snip_cap,
+            max_features=feat_cap,
+            compact=True,
+        )
+        spec_html = _spec_block(clean_aspects, max_rows=row_cap, compact=True)
+        rendered = (
+            '<div style="font:14px/1.65 Arial,sans-serif;color:#14161a">'
+            f"{banner}"
+            '<div style="padding:14px 0">'
+            f"{middle}{spec_html}"
+            "</div>"
+            f"{footer}"
+            "</div>"
+        )
+        if len(rendered) <= budget:
+            break
+    return rendered
 
 
 def build_auto_gold_description(

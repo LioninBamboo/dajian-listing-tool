@@ -151,7 +151,8 @@ _COLOR_RE = re.compile(
 )
 _COLOR_CANONICAL = {"grey": "gray"}
 _CAPACITY_RE = re.compile(
-    r"\b(?P<num>\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(?P<num2>\d+(?:\.\d+)?))?\s*"
+    r"\b(?P<num>\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:\s*(?:-|–|to)\s*(?P<num2>\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?))?\s*"
     r"(?P<unit>persons?|people|seats?|seaters?|occupants?|gallons?|gals?|"
     r"quarts?|liters?|litres?|lbs?|pounds?|kgs?|kilograms?)\b",
     re.IGNORECASE,
@@ -337,7 +338,10 @@ def _plain_blob(*parts: object) -> str:
                     chunks.append(f"{key}: {vals_str};")
         elif part:
             chunks.append(str(part))
-    text = re.sub(r"<[^>]+>", " ", " ".join(chunks))
+    joined = " ".join(chunks)
+    joined = re.sub(r"</t[dh]\s*>", ": ", joined, flags=re.IGNORECASE)
+    joined = re.sub(r"<(?:/(?:tr|li|p|div|h[1-6])|br\s*/?)\s*>", "; ", joined, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", joined)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -454,7 +458,7 @@ def _mass_family(text: str, match: re.Match[str]) -> str:
 
 
 def _capacity_number(raw: str) -> str:
-    value = float(raw)
+    value = float(str(raw).replace(",", ""))
     if value.is_integer():
         return str(int(value))
     return f"{value:g}"

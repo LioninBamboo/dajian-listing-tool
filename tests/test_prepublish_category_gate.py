@@ -929,3 +929,71 @@ def test_dolly_and_stabilizer_jack_allow_tree0_non_motors_leaves_on_main():
         store="main",
         index=ext,
     ).ok is False
+
+
+def test_w465_tools_allow_home_garden_tool_leaves_and_block_furniture_tables():
+    ext = dict(INDEX)
+    ext.update(
+        {
+            "900030": ("Tools & Workshop Equipment", "900001"),
+            "900031": ("Outdoor Power Equipment", "900001"),
+            "178973": ("Cutting Tools", "900030"),
+            "71268": ("Hedge Trimmers", "900031"),
+            "75680": ("Router Tables", "900030"),
+            "43593": ("Jacks, Stands & Sawhorses", "900030"),
+            "30543": ("Shelving & Racking Systems", "900030"),
+            "43304": ("Cell Phone & Smartphone Parts", "0"),
+        }
+    )
+    assert prepublish_category_check(
+        "W465P408007", "178973", "Cutting Tools",
+        '18" Heavy-Duty Medium Bolt Cutter for Fence Steel Wire', store="main", index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W46540406", "71268", "Hedge Trimmers",
+        "26cc 2 Cycle Gas Powered Hedge Trimmer Double Sided Blade", store="main", index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P324577", "75680", "Router Tables",
+        "Electric Benchtop Router Table Wood Working Tool", store="main", index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P409170", "43593", "Jacks, Stands & Sawhorses",
+        "Rolling Foldable Table Saw Stand Heavy Duty", store="main", index=ext,
+    ).ok is True
+    assert prepublish_category_check(
+        "W465P325873", "30543", "Shelving & Racking Systems",
+        "3x8FT Overhead Garage Storage Rack Heavy-Duty Metal", store="main", index=ext,
+    ).ok is True
+
+    # Tools must NEVER pass on 38204 Furniture Tables or 43304 Cell Phone Parts
+    assert prepublish_category_check(
+        "W465P324577", "38204", "Tables",
+        "Electric Benchtop Router Table Wood Working Tool", store="main", index=ext,
+    ).ok is False
+    assert prepublish_category_check(
+        "W465P409170", "38204", "Tables",
+        "Rolling Foldable Table Saw Stand Heavy Duty", store="main", index=ext,
+    ).ok is False
+    assert prepublish_category_check(
+        "W46566970", "43304", "Cell Phone & Smartphone Parts",
+        "Hydraulic 6 Ton H-Frame Garage Floor Adjustable Shop Press", store="main", index=ext,
+    ).ok is False
+
+
+def test_chandelier_for_kitchen_island_routes_to_lighting_and_blocks_260157():
+    ext = dict(INDEX)
+    ext.update(
+        {
+            "900032": ("Lamps, Lighting & Ceiling Fans", "900001"),
+            "117503": ("Chandeliers & Ceiling Fixtures", "900032"),
+            "260157": ("Kitchen Islands", "900007"),
+        }
+    )
+    title = "5-Lights Large Linear Chandelier Pendant Light Fixture for Kitchen Island"
+    assert prepublish_category_check(
+        "W5008P589536", "117503", "Chandeliers & Ceiling Fixtures", title, store="main", index=ext
+    ).ok is True
+    assert prepublish_category_check(
+        "W5008P589536", "260157", "Kitchen Islands", title, store="main", index=ext
+    ).ok is False

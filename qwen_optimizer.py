@@ -886,7 +886,7 @@ class QwenOptimizer:
             # copy can no longer invent a lift range or an unsourced feature the guard
             # blocks. Vehicle fitment stays in the Trading ItemCompatibilityList, never
             # the description. Mirrors the GrovePop garden migration.
-            from src.services.auto_technical_prompt import _normalize_aspects
+            from src.services.auto_technical_prompt import _normalize_aspects, build_tool_gold_description
             from src.services.semantic_rewrite import build_description_from_source
             title = _ebay_title(
                 str(data.get("title") or original_title or "").strip(),
@@ -902,13 +902,25 @@ class QwenOptimizer:
                 _fill_measurement_aspects(aspects, {**(attributes or {}), **(specs or {})})
             except Exception:
                 pass
-            description = build_description_from_source(
-                title=title,
-                source_description=original_description or "",
-                attrs=attributes or {},
-                specs=specs or {},
-                aspects=aspects,
-            )
+            is_main_tool_profile = str(getattr(profile, "brand_name", "") or "").lower() == "aquaverve"
+            if is_main_tool_profile:
+                description = build_tool_gold_description(
+                    title=title,
+                    source_description=original_description or "",
+                    attributes=attributes or {},
+                    specs=specs or {},
+                    aspects=aspects,
+                    profile=profile,
+                    features=data.get("features") if isinstance(data.get("features"), list) else None,
+                )
+            else:
+                description = build_description_from_source(
+                    title=title,
+                    source_description=original_description or "",
+                    attrs=attributes or {},
+                    specs=specs or {},
+                    aspects=aspects,
+                )
             if not description:  # never publish an empty body
                 data["description"] = self._validate_and_fix_html(
                     self._clean_placeholder_text(str(data.get("description") or "")))
@@ -938,6 +950,16 @@ class QwenOptimizer:
                 _fill_measurement_aspects(result["aspects"], {**(attributes or {}), **(specs or {})})
             except Exception:
                 pass
+            if is_main_tool_profile:
+                result["description"] = build_tool_gold_description(
+                    title=result["title"],
+                    source_description=original_description or "",
+                    attributes=attributes or {},
+                    specs=specs or {},
+                    aspects=result.get("aspects", {}),
+                    profile=profile,
+                    features=result.get("features") if isinstance(result.get("features"), list) else None,
+                )
 
             print(f"✅ Auto-technical optimization complete ({mode}). Title: {result.get('title','')[:50]}...")
             return result

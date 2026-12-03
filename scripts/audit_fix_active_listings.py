@@ -340,6 +340,10 @@ def _description_has_substantive_copy(description: str) -> bool:
 def description_has_key_features_template(description: str) -> bool:
     if not description:
         return False
+    from src.services.auto_technical_prompt import looks_like_tool_gold_template
+
+    if looks_like_tool_gold_template(description):
+        return True
     lowered = description.lower()
     return "key features" in lowered and "<li" in lowered
 
@@ -1305,109 +1309,130 @@ def audit_single_product(
             fixes[f"__remove__{aspect_key}"] = True
 
     # ── 3.5 Source-protected assembly requirement ──
-    current_assembly = first_aspect_text(aspects, "Assembly Required")
-    assembly_decision = infer_assembly_decision(
-        source_title=title,
-        source_description=description,
+    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+    from src.utils.store_profile import get_store_profile
+
+    _audit_eff_profile = resolve_effective_listing_profile(
+        get_store_profile(),
+        title=combined_title,
+        description=description,
         attributes=attrs,
         specs=specs,
-        current_assembly=current_assembly,
     )
-    source_assembly = assembly_decision.get("required")
-    current_assembly_status = first_aspect_text(aspects, "Assembly Status")
-    source_assembly_status = infer_source_assembly_status(attrs, specs, description)
-    if current_assembly_status and not source_assembly_status:
-        issues.append({
-            "type": "assembly_status_unsupported",
-            "severity": "HIGH",
-            "field": "Assembly Status",
-            "current": current_assembly_status,
-            "expected": "remove",
-            "detail": "Assembly Status has no supplier-source evidence and should be removed"
-        })
-        fixes["__remove__Assembly Status"] = True
-
-    if (
-        assembly_decision.get("status") == "review"
-        and assembly_decision.get("package", {}).get("strong")
-        # Flat-pack geometry implies assembly IS needed. When the listing already
-        # declares "Assembly Required: Yes" the two signals AGREE and the buyer
-        # is correctly warned — there is no contradiction and no refund risk, so
-        # flagging it CRITICAL is noise. On 2026-08-10, 53 of 112 flags were of
-        # this kind. Fire only when the listing says "No" or omits the aspect.
-        and (current_assembly or "").strip().lower() != "yes"
-    ):
-        issues.append({
-            "type": "assembly_package_conflict",
-            "severity": "CRITICAL",
-            "field": "Assembly Required",
-            "current": current_assembly or None,
-            "expected": "manual review",
-            "detail": "Package geometry suggests a flat-pack product, but source/listing evidence also suggests no assembly; manual confirmation required",
-        })
-        if str(accept_package_conflict_as or "").strip() == "Yes":
-            fixes["Assembly Required"] = ["Yes"]
-            fixes["__assembly_desc_update__"] = "Yes"
-
-    if source_assembly:
-        if assembly_decision.get("status") == "source":
-            assembly_reason = f"because supplier source says Assembly Required {source_assembly}"
-        elif assembly_decision.get("status") == "family":
-            family = (
-                assembly_decision.get("package", {}).get("required_family")
-                or "known setup-required product family"
-            )
-            assembly_reason = f"because the product-family rule '{family}' requires setup"
-        else:
-            assembly_reason = "because source dimensions strongly indicate a rigid flat-pack product"
-        if (current_assembly or "").strip().lower() != source_assembly.lower():
+    _is_auto_tech_audit = (
+        str(getattr(_audit_eff_profile, "template_style", "furniture_classic")) == "auto_technical"
+    )
+    if _is_auto_tech_audit:
+        for _asm_k in ("Assembly Required", "Assembly Status"):
+            if _asm_k in aspects:
+                fixes[f"__remove__{_asm_k}"] = True
+        current_assembly = ""
+        assembly_decision = {"status": "none", "required": None, "package": {}}
+        source_assembly = None
+    else:
+        current_assembly = first_aspect_text(aspects, "Assembly Required")
+        assembly_decision = infer_assembly_decision(
+            source_title=title,
+            source_description=description,
+            attributes=attrs,
+            specs=specs,
+            current_assembly=current_assembly,
+        )
+        source_assembly = assembly_decision.get("required")
+        current_assembly_status = first_aspect_text(aspects, "Assembly Status")
+        source_assembly_status = infer_source_assembly_status(attrs, specs, description)
+        if current_assembly_status and not source_assembly_status:
             issues.append({
-                "type": "assembly_required_mismatch",
+                "type": "assembly_status_unsupported",
+                "severity": "HIGH",
+                "field": "Assembly Status",
+                "current": current_assembly_status,
+                "expected": "remove",
+                "detail": "Assembly Status has no supplier-source evidence and should be removed"
+            })
+            fixes["__remove__Assembly Status"] = True
+
+        if (
+            assembly_decision.get("status") == "review"
+            and assembly_decision.get("package", {}).get("strong")
+            # Flat-pack geometry implies assembly IS needed. When the listing already
+            # declares "Assembly Required: Yes" the two signals AGREE and the buyer
+            # is correctly warned — there is no contradiction and no refund risk, so
+            # flagging it CRITICAL is noise. On 2026-08-10, 53 of 112 flags were of
+            # this kind. Fire only when the listing says "No" or omits the aspect.
+            and (current_assembly or "").strip().lower() != "yes"
+        ):
+            issues.append({
+                "type": "assembly_package_conflict",
                 "severity": "CRITICAL",
                 "field": "Assembly Required",
                 "current": current_assembly or None,
-                "expected": source_assembly,
-                "detail": f"Assembly Required must be {source_assembly} {assembly_reason}"
+                "expected": "manual review",
+                "detail": "Package geometry suggests a flat-pack product, but source/listing evidence also suggests no assembly; manual confirmation required",
             })
-            fixes["Assembly Required"] = [source_assembly]
+            if str(accept_package_conflict_as or "").strip() == "Yes":
+                fixes["Assembly Required"] = ["Yes"]
+                fixes["__assembly_desc_update__"] = "Yes"
 
-        contradictions = find_assembly_description_contradictions(live_description, source_assembly)
-        if contradictions:
+        if source_assembly:
+            if assembly_decision.get("status") == "source":
+                assembly_reason = f"because supplier source says Assembly Required {source_assembly}"
+            elif assembly_decision.get("status") == "family":
+                family = (
+                    assembly_decision.get("package", {}).get("required_family")
+                    or "known setup-required product family"
+                )
+                assembly_reason = f"because the product-family rule '{family}' requires setup"
+            else:
+                assembly_reason = "because source dimensions strongly indicate a rigid flat-pack product"
+            if (current_assembly or "").strip().lower() != source_assembly.lower():
+                issues.append({
+                    "type": "assembly_required_mismatch",
+                    "severity": "CRITICAL",
+                    "field": "Assembly Required",
+                    "current": current_assembly or None,
+                    "expected": source_assembly,
+                    "detail": f"Assembly Required must be {source_assembly} {assembly_reason}"
+                })
+                fixes["Assembly Required"] = [source_assembly]
+
+            contradictions = find_assembly_description_contradictions(live_description, source_assembly)
+            if contradictions:
+                issues.append({
+                    "type": "assembly_description_contradiction",
+                    "severity": "CRITICAL",
+                    "field": "description",
+                    "expected": f"Assembly Required {source_assembly}",
+                    "detail": f"Description contains wording that contradicts supplier Assembly Required {source_assembly}"
+                })
+                fixes["__assembly_desc_update__"] = source_assembly
+            packaging = aspects.get("Packaging")
+            packaging_values = packaging if isinstance(packaging, list) else [packaging] if packaging else []
+            if source_assembly == "Yes" and any("fully assembled" in str(value).lower() for value in packaging_values):
+                issues.append({
+                    "type": "assembly_packaging_contradiction",
+                    "severity": "CRITICAL",
+                    "field": "Packaging",
+                    "current": packaging_values,
+                    "expected": "remove",
+                    "detail": "Packaging says Fully Assembled while supplier source says assembly is required"
+                })
+                fixes["__remove__Packaging"] = True
+
+        effective_assembly = source_assembly or (
+            current_assembly
+            if assembly_decision.get("status") in {"listing", "unknown"} and current_assembly in {"Yes", "No"}
+            else None
+        )
+        if effective_assembly == "Yes" and not has_expected_assembly_copy(live_description, effective_assembly):
             issues.append({
-                "type": "assembly_description_contradiction",
-                "severity": "CRITICAL",
+                "type": "assembly_description_missing",
+                "severity": "HIGH",
                 "field": "description",
-                "expected": f"Assembly Required {source_assembly}",
-                "detail": f"Description contains wording that contradicts supplier Assembly Required {source_assembly}"
+                "expected": "explicit assembly-required wording",
+                "detail": "Description should explicitly say assembly is required when item specifics say Assembly Required=Yes"
             })
-            fixes["__assembly_desc_update__"] = source_assembly
-        packaging = aspects.get("Packaging")
-        packaging_values = packaging if isinstance(packaging, list) else [packaging] if packaging else []
-        if source_assembly == "Yes" and any("fully assembled" in str(value).lower() for value in packaging_values):
-            issues.append({
-                "type": "assembly_packaging_contradiction",
-                "severity": "CRITICAL",
-                "field": "Packaging",
-                "current": packaging_values,
-                "expected": "remove",
-                "detail": "Packaging says Fully Assembled while supplier source says assembly is required"
-            })
-            fixes["__remove__Packaging"] = True
-
-    effective_assembly = source_assembly or (
-        current_assembly
-        if assembly_decision.get("status") in {"listing", "unknown"} and current_assembly in {"Yes", "No"}
-        else None
-    )
-    if effective_assembly == "Yes" and not has_expected_assembly_copy(live_description, effective_assembly):
-        issues.append({
-            "type": "assembly_description_missing",
-            "severity": "HIGH",
-            "field": "description",
-            "expected": "explicit assembly-required wording",
-            "detail": "Description should explicitly say assembly is required when item specifics say Assembly Required=Yes"
-        })
-        fixes["__assembly_desc_update__"] = effective_assembly
+            fixes["__assembly_desc_update__"] = effective_assembly
 
     # ── 4. AI-hallucinated Product Dimensions ──
     if "Product Dimensions" in aspects and source_dims.get("length") and source_dims_trustworthy:
@@ -3108,16 +3133,40 @@ def build_structured_description_from_source(
     package_includes = html.escape(
         _build_package_includes_copy(title, source_description, aspects, assembly_required)
     )
-    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+    from src.services.auto_technical_prompt import (
+        build_tool_gold_description,
+        resolve_effective_listing_profile,
+    )
     from src.utils.store_profile import get_store_profile
 
+    _base_profile = get_store_profile()
     _profile = resolve_effective_listing_profile(
-        get_store_profile(),
+        _base_profile,
         title=title or "",
         description=source_description or "",
         attributes=attrs or {},
         specs=specs or {},
     )
+    if (
+        _profile is not _base_profile
+        and str(getattr(_profile, "brand_name", "") or "").lower() == "aquaverve"
+    ):
+        _gold_aspects = {
+            k: v
+            for k, v in (aspects or {}).items()
+            if k not in {"Assembly Required", "Assembly Status"}
+        }
+        _gold_html = build_tool_gold_description(
+            title=title or "",
+            source_description=source_description or "",
+            attributes=attrs or {},
+            specs=specs or {},
+            aspects=_gold_aspects,
+            profile=_profile,
+            features=feature_bullets,
+        )
+        if _gold_html:
+            return _gold_html
     specifications_html = rebuild_specifications_table(
         attrs,
         specs,

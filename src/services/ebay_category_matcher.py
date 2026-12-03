@@ -2031,6 +2031,9 @@ class EbayCategoryMatcher:
             (["kitchen pantry", "pantry cabinet", "freestanding pantry", "pantry storage", "storage cabinet", "kitchen hutch", "hutch cabinet", "microwave shelf"], "20487", "Cabinets & Cupboards"),
             (["display cabinet", "curio cabinet"], "20487", "Cabinets & Cupboards"),
             
+            # ==================== LIGHTING (must precede "for kitchen island") ====================
+            (["chandelier", "linear chandelier", "pendant light", "pendant fixture", "ceiling light fixture"], "117503", "Chandeliers & Ceiling Fixtures"),
+
             # ==================== DINING ROOM ====================
             # Bar stools first (higher specificity than "counter height" for dining)
             (["bar stool", "bar stools", "counter stool", "counter stools", "barstool", "stool cushion", "barstools"], "103431", "Bar Stools & Stools"),

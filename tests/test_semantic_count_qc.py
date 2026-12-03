@@ -30,6 +30,8 @@ PARSE_ROWS = (
     ("one of the shelves", "shelf", None, 1),
     ("2-sided panel", "panel", None, 2),
     ("Double Bed with Storage", "bed", None, 2),
+    ("Sectional Sofa Seat Depth: 41.3 in; Seat Height: 15.3 in", "seats", None, 1),
+    ("Button-Tufted Chair", "buttons", None, 1),
 )
 
 

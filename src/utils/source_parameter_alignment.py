@@ -442,10 +442,10 @@ def find_source_parameter_mismatches(
         or any(token in str(attributes.get("Material", "")).casefold() for token in ("faux", "pu"))
         or bool(re.search(r"\b(?:pu|faux|synthetic)\s+leather\b", source_title, re.IGNORECASE))
     )
-    if source_is_faux and re.search(r"\b(?:genuine|real|oil\s+waxed|bonded)?\s*leather\b", source_material, re.I):
+    if source_is_faux:
         source_material = re.sub(
-            r"(?i)\b(?:genuine|real|oil\s+waxed|bonded)?\s*leather\b",
-            "Faux Leather",
+            r"(?i)\b((?:faux|pu|synthetic|imitation|vegan|artificial)[\s-]+)?(?:(?:genuine|real|oil\s+waxed|bonded)\s+)?leather\b",
+            lambda m: m.group(0) if m.group(1) else "Faux Leather",
             source_material,
         )
     elif (

@@ -904,6 +904,17 @@ def parse_noun_count(text: str, noun: str) -> int | None:
         singular_alt = "|".join(re.escape(term) for term in singulars)
         if re.search(rf"\bsided\s+(?:{singular_alt})\b", hay, re.IGNORECASE):
             return None
+        # Descriptive compound labels like "Seat Height", "Seat Depth", "Seat Cushion",
+        # or "Button Tufted" describe a feature/dimension, not a quantity of 1.
+        hay_no_attr_compound = re.sub(
+            r"\bseat\s+(?:height|depth|width|cushion|cushions|cover|covers|material|back|fill|style)\b|"
+            r"\bbutton[-\s]+tufted\b",
+            " ",
+            hay,
+            flags=re.IGNORECASE,
+        )
+        if not singular_pat.search(hay_no_attr_compound):
+            return None
         if n_in_1:
             return None
         return 1

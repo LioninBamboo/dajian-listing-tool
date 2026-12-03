@@ -773,3 +773,25 @@ def test_motors_fitment_block_still_runs_material_invent(monkeypatch):
     assert result["fact_sheet_status"] == "violations"
     assert any(item.startswith("[Fitment]") for item in result["blockers"])
     assert any("semantic_material" in item and "canvas" in item for item in result["blockers"])
+
+
+def test_tool_table_item_weight_not_confused_with_load_capacity(monkeypatch):
+    _forbid_furniture_gate(monkeypatch)
+    html_desc = (
+        "<p>Movers Dolly Heavy Duty 800 lb Capacity.</p>"
+        "<table><tr><td>Item Weight</td><td><b>10.3 lbs</b></td></tr>"
+        "<tr><td>Material</td><td><b>Aluminium Alloy</b></td></tr>"
+        "<tr><td>Load Capacity</td><td><b>800 lb</b></td></tr></table>"
+    )
+    det = listing_qc.motors_deterministic_fact_violations(
+        {
+            "title": "Movers Dolly 800 lb Capacity",
+            "description": html_desc,
+            "aspects": {"Material": ["Aluminium Alloy"], "Item Weight": ["10.3 lbs"], "Load Capacity": ["800 lb"]},
+        },
+        source_title="Movers Dolly 800 lb Capacity, 7,000 lbs rated steel frame",
+        source_description="Product Weight: 10.3 lbs. Maximum Weight Capacity: 800 lbs, 7,000 lbs static.",
+        source_attributes={"Product Weight (lbs.)": "10.3"},
+        source_specs={},
+    )
+    assert not any(v.get("claim_type") == "semantic_capacity" for v in det)

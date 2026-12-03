@@ -1195,9 +1195,24 @@ def _assembly_copy(expected: str) -> str:
     return "No - Ready for use without assembly."
 
 
-def _build_spec_row(label: str, value: str, *, shaded: bool, mark_assembly: bool = False) -> str:
-    row_style = ' style="background:#fafafa"' if shaded else ""
+def _build_spec_row(
+    label: str,
+    value: str,
+    *,
+    shaded: bool,
+    mark_assembly: bool = False,
+    dark_zebra: bool = False,
+) -> str:
     marker = ' data-assembly-note="true"' if mark_assembly else ""
+    if dark_zebra:
+        bg = "#f6f7f9" if shaded else "#ffffff"
+        return (
+            f'<tr style="background:{bg};"{marker}>'
+            f'<td style="padding:11px 14px;border-bottom:1px solid #e5e7eb;color:#6b7280;font-size:14px;width:42%;">{label}</td>'
+            f'<td style="padding:11px 14px;border-bottom:1px solid #e5e7eb;color:#14161a;font-size:14px;font-weight:700;">{value}</td>'
+            f"</tr>"
+        )
+    row_style = ' style="background:#fafafa"' if shaded else ""
     return (
         f"<tr{row_style}{marker}>"
         f'<td style="padding:10px;border-bottom:1px solid #e0e0e0;color:#636e72;width:40%">{label}</td>'
@@ -1262,12 +1277,15 @@ def _upsert_assembly_specs_row(description: str, expected: str) -> str:
     table_start, table_body, table_end = match.groups()
     sanitized_body = _sanitize_specifications_table_body(table_body)
     body_without_assembly = ASSEMBLY_SPEC_ROW_RE.sub("", sanitized_body)
-    row_count = len(re.findall(r"<tr\b", body_without_assembly, flags=re.IGNORECASE))
+    is_dark_zebra = "#1f2329" in body_without_assembly.lower()
+    header_rows = 1 if "<th" in body_without_assembly.lower() else 0
+    row_count = max(0, len(re.findall(r"<tr\b", body_without_assembly, flags=re.IGNORECASE)) - header_rows)
     assembly_row = _build_spec_row(
         "Assembly Required",
         _assembly_copy(expected),
         shaded=bool(row_count % 2),
         mark_assembly=True,
+        dark_zebra=is_dark_zebra,
     )
     new_body = f"{body_without_assembly.rstrip()}{assembly_row}"
     return f"{updated[:match.start()]}{table_start}{new_body}{table_end}{updated[match.end():]}"
@@ -2613,6 +2631,25 @@ def normalize_generated_listing(
     sanitize_placeholder_aspects(opt["aspects"], title=opt["title"], category_id=str(opt.get("categoryId") or ""))
     _apply_profile_rules(opt, profile, preserve_category=preserve_category)
     enforce_store_brand_aspect(opt["aspects"])
+    from src.services.auto_technical_prompt import (
+        build_tool_gold_description as _rebuild_tool_gold,
+        extract_description_feature_lines as _extract_tool_features,
+        resolve_effective_listing_profile,
+    )
+
+    _base_profile = _store_profile_or_none()
+    _eff_profile = resolve_effective_listing_profile(
+        _base_profile,
+        title=opt.get("title") or source_title or "",
+        description=source_description or "",
+        attributes=attributes,
+        specs=specs,
+    )
+    _is_auto_tech = str(getattr(_eff_profile, "template_style", "furniture_classic")) == "auto_technical"
+    if _is_auto_tech:
+        opt["aspects"].pop("Assembly Required", None)
+        opt["aspects"].pop("Assembly Status", None)
+
     opt["description"] = sanitize_generated_description_html(opt.get("description", ""))
     opt["description"] = _sanitize_specifications_table_html(opt.get("description", ""))
     # Hard requirement: English buyer copy + store banner/footer shell.
@@ -2624,16 +2661,40 @@ def normalize_generated_listing(
         attributes=attributes or {},
         specs=specs or {},
         aspects=opt.get("aspects") or {},
+        features=opt.get("features") if isinstance(opt.get("features"), list) else None,
     )
     # Assembly note must land AFTER template ensure so rebuild/wrap cannot wipe it.
-    apply_source_assembly_requirement(
-        opt,
-        source_title=source_title,
-        source_description=source_description,
-        attributes=attributes,
-        specs=specs,
-    )
-    apply_aspect_assembly_description_requirement(opt)
+    # Tool / auto-technical sub-theme listings do not carry Assembly Required.
+    if not _is_auto_tech:
+        apply_source_assembly_requirement(
+            opt,
+            source_title=source_title,
+            source_description=source_description,
+            attributes=attributes,
+            specs=specs,
+        )
+        apply_aspect_assembly_description_requirement(opt)
+
+    if (
+        len(opt.get("description") or "") > 3950
+        and _eff_profile is not _base_profile
+        and str(getattr(_eff_profile, "brand_name", "") or "").lower() == "aquaverve"
+    ):
+        _preserved_feats = _extract_tool_features(
+            opt.get("description") or "",
+            opt.get("features"),
+            source_description=source_description or "",
+        )
+        opt["description"] = _rebuild_tool_gold(
+            title=opt.get("title") or source_title or "",
+            source_description=source_description or "",
+            attributes=attributes,
+            specs=specs,
+            aspects=opt.get("aspects") or {},
+            profile=_eff_profile,
+            features=_preserved_feats,
+            max_html_chars=3880,
+        )
     sanitize_single_value_aspects(opt["aspects"])
 
     # Specialized templates (arttoy_hype, auto_technical, garden_lifestyle) render
@@ -2643,7 +2704,7 @@ def normalize_generated_listing(
     # otherwise they inject a furniture-styled dimensions box and a raw <ul> AFTER
     # the specialized footer, corrupting the layout.
     _specialized_template = (
-        str(getattr(_store_profile_or_none(), "template_style", "furniture_classic"))
+        str(getattr(_eff_profile, "template_style", "furniture_classic"))
         != "furniture_classic"
     )
 
@@ -2901,6 +2962,7 @@ def ensure_store_description_template(
     specs: Mapping[str, Any] | None = None,
     aspects: Mapping[str, Any] | None = None,
     profile: Any = None,
+    features: list[str] | None = None,
 ) -> str:
     """Ensure buyer-facing description is English and uses the store template shell.
 
@@ -2908,7 +2970,12 @@ def ensure_store_description_template(
     - English body missing only banner/footer → wrap (preserve assembly/spec copy)
     - Already good store template → unchanged
     """
-    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+    from src.services.auto_technical_prompt import (
+        build_tool_gold_description,
+        extract_description_feature_lines,
+        looks_like_tool_gold_template,
+        resolve_effective_listing_profile,
+    )
 
     base_profile = profile if profile is not None else _store_profile_or_none()
     profile = resolve_effective_listing_profile(
@@ -2920,15 +2987,25 @@ def ensure_store_description_template(
     )
     tool_theme_active = profile is not base_profile
     desc = dedupe_store_description_headers(description or "", profile)
+    needs_tool_compact_upgrade = (
+        tool_theme_active
+        and "padding:11px 14px;" in desc
+        and len(re.findall(r"<tr\b", desc, re.I)) < 7
+    )
+    needs_tool_retheme = tool_theme_active and (
+        not looks_like_tool_gold_template(desc, profile) or needs_tool_compact_upgrade
+    )
 
     # Specialized templates (arttoy_hype, auto_technical) emit their OWN complete
     # banner + footer. The furniture shell here must not re-wrap them — doing so
     # stacks a furniture header over the specialized body and duplicates the
-    # footer. Only furniture_classic uses this shell.
+    # footer. Only furniture_classic uses this shell (and Main tool items that
+    # have not yet been migrated onto the gold tool template get rebuilt below).
     if (
         str(getattr(profile, "template_style", "furniture_classic")) != "furniture_classic"
         and desc.strip()
         and not description_contains_cjk(desc)
+        and not needs_tool_retheme
     ):
         return desc
 
@@ -2944,8 +3021,7 @@ def ensure_store_description_template(
     has_cjk = description_contains_cjk(desc)
 
     # Healthy English store template with real bullets — keep as-is unless a tool
-    # product on Main still carries the navy/gold furniture palette instead of tool chrome.
-    needs_tool_retheme = tool_theme_active and "#ff5722" not in desc.lower()
+    # product on Main has not yet been rendered with the Aqua industrial gold layout.
     if desc.strip() and has_shell and not has_cjk and not thin and not needs_tool_retheme:
         return desc
 
@@ -2953,29 +3029,47 @@ def ensure_store_description_template(
 
     if needs_full_rebuild:
         rebuilt = ""
-        try:
-            from src.services.semantic_rewrite import build_description_from_source
-
-            rebuilt = build_description_from_source(
-                title=title or "",
-                source_description=source_description or "",
-                attrs=dict(attributes or {}),
-                specs=dict(specs or {}),
-                aspects=dict(aspects or {}),
-            ) or ""
-        except Exception:
+        if tool_theme_active:
             try:
-                from scripts.audit_fix_active_listings import build_structured_description_from_source
-
-                rebuilt = build_structured_description_from_source(
-                    title or "",
-                    source_description or "",
-                    dict(attributes or {}),
-                    dict(specs or {}),
-                    dict(aspects or {}),
+                rebuilt = build_tool_gold_description(
+                    title=title or "",
+                    source_description=source_description or "",
+                    attributes=dict(attributes or {}),
+                    specs=dict(specs or {}),
+                    aspects=dict(aspects or {}),
+                    profile=profile,
+                    features=extract_description_feature_lines(
+                        desc,
+                        fallback_features=features,
+                        source_description=source_description or "",
+                    ),
                 ) or ""
             except Exception:
                 rebuilt = ""
+        if not rebuilt:
+            try:
+                from src.services.semantic_rewrite import build_description_from_source
+
+                rebuilt = build_description_from_source(
+                    title=title or "",
+                    source_description=source_description or "",
+                    attrs=dict(attributes or {}),
+                    specs=dict(specs or {}),
+                    aspects=dict(aspects or {}),
+                ) or ""
+            except Exception:
+                try:
+                    from scripts.audit_fix_active_listings import build_structured_description_from_source
+
+                    rebuilt = build_structured_description_from_source(
+                        title or "",
+                        source_description or "",
+                        dict(attributes or {}),
+                        dict(specs or {}),
+                        dict(aspects or {}),
+                    ) or ""
+                except Exception:
+                    rebuilt = ""
 
         if (
             rebuilt
@@ -3520,8 +3614,10 @@ def validate_listing_quality(
     if not description:
         issues.append(ListingQualityIssue("missing_description", "missing listing description", field="description"))
     else:
+        from src.services.auto_technical_prompt import looks_like_tool_gold_template
+
         has_key_features = "key features" in description.lower()
-        has_bullets = "<li" in description.lower()
+        has_bullets = "<li" in description.lower() or looks_like_tool_gold_template(description)
         if has_key_features != has_bullets:
             issues.append(ListingQualityIssue("description_incomplete", "description is missing KEY FEATURES or bullet points", field="description"))
         if description_contains_cjk(description) or description_contains_cjk(title):
@@ -3702,75 +3798,89 @@ def validate_listing_quality(
         field_match = re.search(r"Item (?:Length|Width|Height|Weight)", error)
         issues.append(ListingQualityIssue(code, error, field=field_match.group(0) if field_match else None))
 
-    current_assembly = first_aspect_text(aspects, "Assembly Required")
-    assembly_decision = infer_assembly_decision(
-        source_title=source_title,
-        source_description=source_description,
+    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+
+    _qc_base_profile = _store_profile_or_none()
+    _qc_eff_profile = resolve_effective_listing_profile(
+        _qc_base_profile,
+        title=title or source_title or "",
+        description=source_description or description or "",
         attributes=attributes,
         specs=specs,
-        current_assembly=current_assembly,
     )
-    expected_assembly = assembly_decision.get("required")
-    if not expected_assembly and assembly_decision.get("status") == "unknown":
-        expected_assembly = _normalize_yes_no(source_facts.get("assembly_required"))
-
-    if (
-        assembly_decision.get("status") == "review"
-        and assembly_decision.get("package", {}).get("strong")
-        # Mirror of the audit guard: when the listing already declares
-        # "Assembly Required: Yes" the flat-pack geometry AGREES with it, so there
-        # is no buyer-facing contradiction to confirm. Fire only when the listing
-        # says "No" or omits the aspect (2026-08-10: 53 of 112 flags already said
-        # Yes). Two engines, same guard — see product_context_signals note.
-        and (current_assembly or "").strip().lower() != "yes"
-    ):
-        issues.append(
-            ListingQualityIssue(
-                "assembly_package_conflict",
-                "package geometry suggests a flat-pack product but source/listing copy also suggests no assembly; manual confirmation required",
-                severity="BLOCKER",
-                field="Assembly Required",
-            )
+    _skip_assembly_qc = (
+        str(getattr(_qc_eff_profile, "template_style", "furniture_classic")) == "auto_technical"
+    )
+    if not _skip_assembly_qc:
+        current_assembly = first_aspect_text(aspects, "Assembly Required")
+        assembly_decision = infer_assembly_decision(
+            source_title=source_title,
+            source_description=source_description,
+            attributes=attributes,
+            specs=specs,
+            current_assembly=current_assembly,
         )
+        expected_assembly = assembly_decision.get("required")
+        if not expected_assembly and assembly_decision.get("status") == "unknown":
+            expected_assembly = _normalize_yes_no(source_facts.get("assembly_required"))
 
-    if expected_assembly:
-        if current_assembly.lower() != expected_assembly.lower():
+        if (
+            assembly_decision.get("status") == "review"
+            and assembly_decision.get("package", {}).get("strong")
+            # Mirror of the audit guard: when the listing already declares
+            # "Assembly Required: Yes" the flat-pack geometry AGREES with it, so there
+            # is no buyer-facing contradiction to confirm. Fire only when the listing
+            # says "No" or omits the aspect (2026-08-10: 53 of 112 flags already said
+            # Yes). Two engines, same guard — see product_context_signals note.
+            and (current_assembly or "").strip().lower() != "yes"
+        ):
             issues.append(
                 ListingQualityIssue(
-                    "assembly_required_mismatch",
-                    f"Assembly Required should be {expected_assembly}, got {current_assembly or 'missing'}",
+                    "assembly_package_conflict",
+                    "package geometry suggests a flat-pack product but source/listing copy also suggests no assembly; manual confirmation required",
+                    severity="BLOCKER",
                     field="Assembly Required",
                 )
             )
-        contradictions = find_assembly_description_contradictions(description, expected_assembly)
-        if contradictions:
+
+        if expected_assembly:
+            if current_assembly.lower() != expected_assembly.lower():
+                issues.append(
+                    ListingQualityIssue(
+                        "assembly_required_mismatch",
+                        f"Assembly Required should be {expected_assembly}, got {current_assembly or 'missing'}",
+                        field="Assembly Required",
+                    )
+                )
+            contradictions = find_assembly_description_contradictions(description, expected_assembly)
+            if contradictions:
+                issues.append(
+                    ListingQualityIssue(
+                        "assembly_description_contradiction",
+                        f"description contradicts source Assembly Required={expected_assembly}",
+                        field="description",
+                    )
+                )
+            packaging = _as_list(aspects.get("Packaging"))
+            if expected_assembly == "Yes" and any("fully assembled" in value.lower() for value in packaging):
+                issues.append(
+                    ListingQualityIssue(
+                        "assembly_packaging_contradiction",
+                        "Packaging must not say Fully Assembled when source says assembly is required",
+                        field="Packaging",
+                    )
+                )
+
+        current_assembly = first_aspect_text(aspects, "Assembly Required")
+        normalized_current_assembly = _normalize_yes_no(current_assembly)
+        if normalized_current_assembly and not has_expected_assembly_copy(description, normalized_current_assembly):
             issues.append(
                 ListingQualityIssue(
-                    "assembly_description_contradiction",
-                    f"description contradicts source Assembly Required={expected_assembly}",
+                    "assembly_description_missing",
+                    f"description must explicitly state Assembly Required={normalized_current_assembly}",
                     field="description",
                 )
             )
-        packaging = _as_list(aspects.get("Packaging"))
-        if expected_assembly == "Yes" and any("fully assembled" in value.lower() for value in packaging):
-            issues.append(
-                ListingQualityIssue(
-                    "assembly_packaging_contradiction",
-                    "Packaging must not say Fully Assembled when source says assembly is required",
-                    field="Packaging",
-                )
-            )
-
-    current_assembly = first_aspect_text(aspects, "Assembly Required")
-    normalized_current_assembly = _normalize_yes_no(current_assembly)
-    if normalized_current_assembly and not has_expected_assembly_copy(description, normalized_current_assembly):
-        issues.append(
-            ListingQualityIssue(
-                "assembly_description_missing",
-                f"description must explicitly state Assembly Required={normalized_current_assembly}",
-                field="description",
-            )
-        )
 
     claim_facts = source_facts.get("claims") if isinstance(source_facts.get("claims"), Mapping) else {}
     for claim_name, label in CLAIM_LABELS.items():
