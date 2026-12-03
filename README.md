@@ -271,6 +271,7 @@ Token handling note:
 - `docs/TESTING.md` defines the maintained automated suite, MI regressions, CRO regression slices, and manual probes.
 - `docs/DOCUMENTATION_AUDIT.md` records which Markdown files are current and what must be updated together.
 - `docs/SCRIPT_MATRIX.md` lists the active, manual, debug, and legacy script entry points.
+- `docs/archive/handoffs/` holds completed AI handoff briefs and prompts (historical; not current instructions).
 - `docs/decisions/ADR-001-listing-quality-gate.md` records the decision to centralize generated-listing safety.
 - `docs/decisions/ADR-002-live-listing-audit-replaces-scheduled-title-optimization.md` records why scheduled title optimization is paused and replaced by live audit + repair.
 - `agent.md` contains current guardrails for future coding agents.

@@ -7,7 +7,7 @@ real_ebay_client.add_fixed_price_item_motors.
 
 Verified live 2026-07-23: a trailer hitch published to 33653 with 77 fitment
 entries once the return policy was seller-paid (P&A requirement). See
-docs/HANDOFF_MULTI_STORE_20260723.md §6.
+docs/archive/handoffs/HANDOFF_MULTI_STORE_20260723.md §6.
 """
 
 from __future__ import annotations

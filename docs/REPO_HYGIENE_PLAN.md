@@ -21,7 +21,7 @@ Status: complete
 
 ## Phase 2: Root Entry Cleanup
 
-Status: in progress
+Status: complete (2026-12-03)
 
 - Review root Python files that are not primary entrypoints.
 - Move maintained operational scripts into `scripts/`.
@@ -66,3 +66,13 @@ Status: pending
 - Added a regression test for the scheduled live-fix path in `tests/test_daily_tasks_listing_audit.py`.
 - Executed one residual live repair round for the 141 remaining SKUs from the 2026-06-18 postfix report and verified the next full live audit dropped to 0 issues.
 - `docs/REPO_HYGIENE_AUDIT.md` has been refreshed to the current state.
+
+## Round 2026-12-03
+
+- Local only (gitignored, nothing committed): moved 141 root one-off files (`tmp_*.py`, `_tmp_*.py`, `_*.py`, their outputs, `tmp_imgs/`, `tmp_pdfs/`) plus untracked one-offs from `scripts/_*.py`, `tools/_*.py`, `tools/wave3_*.py` and `tools/local_diagnostics/` into `scratch/root_archive_2026H2/`.
+- Deleted 8 zero-byte root `.db` files left by mistyped connection paths.
+- Moved August PPT build artifacts into `scratch/ppt_artifacts_202608/`.
+- Tracked: moved `tools/check_status.py`, `quick_test.py`, `read_api_doc.py`, `read_pdf_docs.py`, `patch_flyintpro_config.py` (no references) into `archive/debug_scripts/`.
+- Tracked: moved all completed `docs/HANDOFF_*` and `docs/WAYFAIR_KICKOFF_PROMPT.txt` into `docs/archive/handoffs/`. `docs/NEXT_DEVELOPMENT_HANDOFF_PLANS.md` stays as the living plan.
+- `tools/probe_*.py` stay in place: they are documented in `docs/TESTING.md` / `docs/USAGE.md` and resolve the project root by directory depth.
+- Root items: 202 -> 67.
