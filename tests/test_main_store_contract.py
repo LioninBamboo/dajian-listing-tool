@@ -145,6 +145,8 @@ def _contract_client(monkeypatch):
     client.oauth = _DummyOauth()
     client.session = _CaptureSession()
     client.marketplace_id = StoreProfile().ebay_marketplace_id
+    # 契约测试只看 payload 形状; 不让 create_offer 有 .env 时去查真实大建库存.
+    client._resolved_publish_quantity = lambda sku: 10
     client._complete_listing_policies = lambda policies=None: {
         "fulfillmentPolicyId": "321897899021",
         "returnPolicyId": "321896608021",
