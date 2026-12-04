@@ -156,6 +156,8 @@ def sanitize_placeholder_aspects(
             continue
 
         kept_values = [value for value in normalized_values if not is_placeholder_aspect_value(value)]
+        if str(aspect_name or '').strip().lower() == 'installation area':
+            kept_values = [v for v in kept_values if v.strip().lower() != 'ceiling']
         if kept_values:
             if kept_values != normalized_values:
                 _emit(log, f'[SANITIZE] Removed placeholder values from {aspect_name}: {values} -> {kept_values}')

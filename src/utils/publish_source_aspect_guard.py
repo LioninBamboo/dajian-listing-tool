@@ -199,6 +199,14 @@ def _phrase_in_source(phrase: str, source_text: str) -> bool:
 
 _FEATURE_VALUE_SYNONYMS: dict[str, tuple[str, ...]] = {
     "foldable": ("folding", "collapsible", "fold-up", "fold up"),
+    "end & side tables": (
+        "side table",
+        "side tables",
+        "end table",
+        "end tables",
+        "accent table",
+        "accent tables",
+    ),
 }
 
 

@@ -548,22 +548,45 @@ class RealEbayClient:
         """Look up listing fees for an existing offer.
 
         POST /sell/inventory/v1/offer/get_listing_fees
+        Retries transient HTTP errors / eventual-consistency empty responses.
         """
         url = f"{self.base_url}/sell/inventory/v1/offer/get_listing_fees"
-        token = self.oauth.get_valid_token()
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            "Content-Language": "en-US",
-        }
         payload = {"offers": [{"offerId": str(offer_id)}]}
-        response = self.session.post(url, headers=headers, json=payload, timeout=60)
-        if response.status_code != 200:
-            raise Exception(
-                f"getListingFees failed: HTTP {response.status_code} {response.text[:300]}"
-            )
-        return response.json()
+        backoffs = (1.5, 3.0)
+        last_exc: Optional[Exception] = None
+        last_data: Optional[Dict] = None
+        for attempt in range(len(backoffs) + 1):
+            token = self.oauth.get_valid_token()
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Content-Language": "en-US",
+            }
+            try:
+                response = self.session.post(url, headers=headers, json=payload, timeout=60)
+                if response.status_code == 200:
+                    data = response.json()
+                    if isinstance(data, dict) and data.get("feeSummaries"):
+                        return data
+                    last_data = data if isinstance(data, dict) else {}
+                    logging.warning(
+                        f"getListingFees({offer_id}) attempt {attempt + 1}: empty feeSummaries payload={str(data)[:200]}"
+                    )
+                else:
+                    msg = f"getListingFees failed: HTTP {response.status_code} {response.text[:300]}"
+                    last_exc = Exception(msg)
+                    logging.warning(f"getListingFees({offer_id}) attempt {attempt + 1}: {msg}")
+                    if response.status_code not in (404, 429) and response.status_code < 500:
+                        raise last_exc
+            except requests.RequestException as exc:
+                last_exc = exc
+                logging.warning(f"getListingFees({offer_id}) attempt {attempt + 1} network error: {exc}")
+            if attempt < len(backoffs):
+                time.sleep(backoffs[attempt])
+        if last_data is not None:
+            return last_data
+        raise last_exc or Exception("getListingFees failed after retries")
     
     def create_or_replace_inventory_item(self, sku: str, product: Dict) -> Dict:
         """

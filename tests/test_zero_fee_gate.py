@@ -1446,3 +1446,42 @@ def test_no_new_unguarded_create_or_relist_callers():
                 continue
             unguarded.append(f"{rel}:{node.name}")
     assert unguarded == [], unguarded
+
+
+def test_real_ebay_client_get_listing_fees_retries_transient_500(monkeypatch):
+    from src.clients.real_ebay_client import RealEbayClient
+
+    client = object.__new__(RealEbayClient)
+    client.base_url = "https://api.ebay.com"
+
+    class _OAuth:
+        def get_valid_token(self):
+            return "tok"
+
+    class _Resp:
+        def __init__(self, status_code, payload, text=""):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = text
+
+        def json(self):
+            return self._payload
+
+    class _Sess:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, *a, **k):
+            self.calls += 1
+            if self.calls == 1:
+                return _Resp(500, {}, "transient error")
+            return _Resp(200, {"feeSummaries": [{"fees": []}]})
+
+    client.oauth = _OAuth()
+    client.session = _Sess()
+    monkeypatch.setattr("src.clients.real_ebay_client.time.sleep", lambda *_a: None)
+
+    out = client.get_listing_fees("offer-retry")
+    assert client.session.calls == 2
+    assert "feeSummaries" in out
+

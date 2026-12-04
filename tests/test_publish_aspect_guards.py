@@ -1958,3 +1958,29 @@ def test_foldable_feature_matches_collapsible_and_appends_to_features() -> None:
     assert "Telescopic" in aspects["Features"]
     assert "Foldable" in aspects["Features"]
 
+
+def test_end_and_side_tables_type_supported_and_installation_area_ceiling_sanitized() -> None:
+    from src.utils.publish_autofix import sanitize_placeholder_aspects
+
+    assert value_supported_by_source("End & Side Tables", '18.3"H outdoor side table')
+    aspects = {"Type": ["End & Side Tables"]}
+    removed = guard_unsourced_aspects(
+        aspects,
+        source_text='18.3"H outdoor side table featuring a modern sculptural silhouette',
+        required_names=["Type"],
+        allowed_values_by_name={"Type": ["End & Side Tables", "Bistro Table"]},
+        aspect_modes_by_name={"Type": "SELECTION_ONLY"},
+        draft_aspects={"Type": ["End & Side Tables"]},
+    )
+    assert removed == []
+    assert aspects["Type"] == ["End & Side Tables"]
+
+    cleaned = sanitize_placeholder_aspects(
+        {"Installation Area": ["Ceiling"], "Mounting": ["Ceiling"]},
+        title="6-Light Farmhouse Chandelier",
+        category_id="117503",
+    )
+    assert "Installation Area" not in cleaned
+    assert cleaned["Mounting"] == ["Ceiling"]
+
+

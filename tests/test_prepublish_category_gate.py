@@ -997,3 +997,30 @@ def test_chandelier_for_kitchen_island_routes_to_lighting_and_blocks_260157():
     assert prepublish_category_check(
         "W5008P589536", "260157", "Kitchen Islands", title, store="main", index=ext
     ).ok is False
+
+
+def test_wagon_wheel_chandelier_is_plausible_and_beside_sofa_not_sofa():
+    from src.services.ebay_category_matcher import EbayCategoryMatcher
+
+    matcher = object.__new__(EbayCategoryMatcher)
+    chandelier_title = "30-Light Wood Wagon Wheel Chandelier Pendant Light Farmhouse Rustic Ceiling"
+    assert matcher.is_category_plausible_for_text(chandelier_title, "117503") is True
+
+    side_table_title = (
+        '19.09"H Outdoor Side Table, featuring a faux marble finish; '
+        "suitable for the living room, garden, or beside the sofa."
+    )
+    assert matcher.canonicalize_category(side_table_title, "112590", "Patio & Garden Tables")[0] == "112590"
+
+
+def test_bathroom_vanity_with_storage_cabinet_not_remapped_to_20487():
+    from src.services.ebay_category_matcher import EbayCategoryMatcher
+
+    matcher = object.__new__(EbayCategoryMatcher)
+    title = (
+        '[Video] 24" Bathroom Vanity with Ceramic Sink, Storage Cabinet, '
+        "Soft Close Hinges, 2 Drawers"
+    )
+    assert matcher.canonicalize_category(title, "32878", "Vanities & Makeup Tables")[0] == "32878"
+
+

@@ -457,6 +457,15 @@ def evaluate_fee_gate(
 
     parsed = parse_fee_preview(raw)
     if isinstance(parsed, str):
+        logger.warning(
+            "fee_gate_preview_detail category_id=%s source=%s reason=%s error=%r http_status=%s payload=%s",
+            cid,
+            raw.source,
+            parsed,
+            raw.error,
+            raw.http_status,
+            str(raw.payload)[:300] if raw.payload is not None else None,
+        )
         return FeeGateResult(False, parsed, (), cid, path)
     fee_reason = _nonzero_reason(parsed)
     if fee_reason:

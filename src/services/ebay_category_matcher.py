@@ -140,7 +140,12 @@ class EbayCategoryMatcher:
         has_sofa_accessory_table = (
             re.search(r"\b(?:sofa|couch)\s+(?:side\s+)?table\b", title_lower) is not None
             or "console table" in title_lower
-            or re.search(r"\bbehind\s+(?:the\s+)?(?:couch|sofa)\b", title_lower) is not None
+            or re.search(
+                r"\b(?:beside|next\s+to|by|near|behind)\s+(?:the\s+|a\s+)?(?:couch|sofa)\b",
+                title_lower,
+            )
+            is not None
+            or re.search(r"\b(?:sofa|couch)\s+side\b", title_lower) is not None
         )
         primary_noun = primary_product_noun(title_lower)
         has_sofa = (
@@ -448,6 +453,18 @@ class EbayCategoryMatcher:
         has_table_head = bool(display_head and ("table" in display_head or display_head.endswith("table"))) or (
             re.search(r"\b(?:dining|folding|kitchen|drop\s+leaf)\s+table\b", title_lower) is not None
         )
+        has_bathroom_vanity = has_any_phrase(
+            title_lower,
+            (
+                "bathroom vanity",
+                "vanity with sink",
+                "vanity with ceramic sink",
+                "vanity with resin sink",
+                "makeup vanity",
+                "vanity cabinet",
+                "vanity desk",
+            ),
+        )
         has_pantry_cabinet = (
             not (has_bunk_bed or has_bed_frame)
             and not has_wine_storage
@@ -456,6 +473,7 @@ class EbayCategoryMatcher:
             and not has_nightstand_or_dresser
             and not has_workbench
             and not has_table_head
+            and not has_bathroom_vanity
             and (
                 any(has_phrase(text_lower, kw) for kw in pantry_markers)
                 or (
@@ -1634,7 +1652,13 @@ class EbayCategoryMatcher:
             if cid not in allowed_plant_stand_categories:
                 return False
 
-        if any(kw in title_lower for kw in ("dump cart", "wagon", "wheelbarrow", "tow behind", "hauling", "cart trailer", "garden cart")):
+        if any(
+            kw in title_lower
+            for kw in ("dump cart", "wheelbarrow", "tow behind", "hauling", "cart trailer", "garden cart")
+        ) or (
+            re.search(r"\bwagon\b", title_lower) is not None
+            and "wagon wheel" not in title_lower
+        ):
             if cid not in cart_categories:
                 return False
 
@@ -1779,8 +1803,14 @@ class EbayCategoryMatcher:
                 'tent', 'cat', 'dog', 'pet', 'desk', 'tabletop',
             ]
             if any(kw in title_lower for kw in non_sofa_keywords):
+                sofa_check_text = re.sub(
+                    r"\b(?:beside|next\s+to|by|near|behind)\s+(?:the\s+|a\s+)?(?:couch|sofa)\b"
+                    r"|\b(?:sofa|couch)\s+side\b",
+                    " ",
+                    title_lower,
+                )
                 sofa_keywords = ['sofa', 'couch', 'loveseat', 'futon', 'recliner', 'sectional']
-                if not any(sk in title_lower for sk in sofa_keywords):
+                if not any(sk in sofa_check_text for sk in sofa_keywords):
                     return False
 
         if cid == "175758":
