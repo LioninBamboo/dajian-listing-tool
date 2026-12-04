@@ -10,7 +10,7 @@ import base64
 import logging
 import os
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,11 @@ def default_cache_db_path() -> str:
     return os.path.join(base, "ebay_collection.db")
 
 
+def _utcnow_naive() -> datetime:
+    # 缓存里的 checked_at 一直是 naive UTC 字符串; 保持 naive 才能和旧行相减.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class CategoryValidator:
     def __init__(
         self,
@@ -41,7 +46,7 @@ class CategoryValidator:
         self.token_provider = token_provider
         self.db_path = db_path or default_cache_db_path()
         self.api_base = api_base.rstrip("/")
-        self._clock = clock or datetime.utcnow
+        self._clock = clock or _utcnow_naive
         self.write_cache = write_cache
         self._app_token: Optional[str] = None
         self._app_token_expiry: Optional[datetime] = None
