@@ -49,6 +49,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _ENV_LOADED = False
 EMAIL_REPORT_RETENTION_DAYS = int(os.getenv("EMAIL_REPORT_RETENTION_DAYS", "3") or 3)
 
+# Inline images are table thumbnails. GIGA source images are 2-6 MB originals,
+# and 24 of them pushed reprice emails to ~90 MB, past 163's size limit, so the
+# server reset the connection mid-DATA ("Server not connected").
+INLINE_IMAGE_MAX_PX = 240
+INLINE_IMAGE_MAX_BYTES = 200 * 1024
+INLINE_IMAGES_TOTAL_MAX_BYTES = 3 * 1024 * 1024
+
 _STORE_DISPLAY_META = {
     "aquaverve": (
         "AquaVerve 主店(家居)",
@@ -317,13 +324,46 @@ def _prefer_thumbnail_variant(url: str) -> str:
     )
 
 
+def _shrink_inline_image(content: bytes, subtype: str):
+    """Return (bytes, subtype) small enough to inline, or None to keep the remote URL.
+
+    Images already under INLINE_IMAGE_MAX_BYTES pass through unchanged. Larger
+    ones are downscaled to INLINE_IMAGE_MAX_PX and re-encoded as JPEG.
+    """
+    if len(content) <= INLINE_IMAGE_MAX_BYTES:
+        return content, subtype
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(content)) as img:
+            img.thumbnail((INLINE_IMAGE_MAX_PX, INLINE_IMAGE_MAX_PX))
+            if img.mode not in ('RGB', 'L'):
+                img = img.convert('RGB')
+            out = BytesIO()
+            img.save(out, format='JPEG', quality=80, optimize=True)
+        data = out.getvalue()
+    except Exception as e:
+        logger.warning(f"内嵌邮件图片缩图失败, 保留远程链接 ({e})")
+        return None
+    if len(data) > INLINE_IMAGE_MAX_BYTES:
+        return None
+    return data, 'jpeg'
+
+
 def _inline_remote_images(html_body: str, max_images: int = 24):
-    """Convert remote <img> URLs into CID inline attachments for better email rendering."""
+    """Convert remote <img> URLs into CID inline attachments for better email rendering.
+
+    Each image is shrunk to a thumbnail and the total inlined bytes are capped,
+    so the message stays well under the SMTP size limit. Images that cannot be
+    shrunk, or that would exceed the budget, keep their remote URL.
+    """
     if not html_body:
         return html_body, []
 
     replacements = {}
     inline_parts = []
+    inlined_bytes = 0
 
     for match in IMG_SRC_PATTERN.finditer(html_body):
         original_url = match.group(2)
@@ -346,8 +386,16 @@ def _inline_remote_images(html_body: str, max_images: int = 24):
             if subtype == 'jpg':
                 subtype = 'jpeg'
 
+            shrunk = _shrink_inline_image(resp.content, subtype)
+            if shrunk is None:
+                continue
+            content, subtype = shrunk
+            if inlined_bytes + len(content) > INLINE_IMAGES_TOTAL_MAX_BYTES:
+                break
+            inlined_bytes += len(content)
+
             cid = f'inline-image-{len(inline_parts) + 1}'
-            image_part = MIMEImage(resp.content, _subtype=subtype)
+            image_part = MIMEImage(content, _subtype=subtype)
             image_part.add_header('Content-ID', f'<{cid}>')
             image_part.add_header('Content-Disposition', 'inline', filename=f'{cid}.{subtype}')
             inline_parts.append(image_part)
