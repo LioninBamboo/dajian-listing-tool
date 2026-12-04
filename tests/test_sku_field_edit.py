@@ -1534,10 +1534,44 @@ def test_set_from_file_unreadable(tmp_path):
     assert "file_unreadable" in (out + json.dumps(report))
 
 
-def test_running_tool_does_not_create_scheduler_log(tmp_path):
-    log = ROOT / "logs" / "scheduler_daemon.log"
-    existed = log.exists()
-    mtime = log.stat().st_mtime if existed else None
+def test_running_tool_does_not_create_scheduler_log(tmp_path, monkeypatch):
+    # 拦截本进程内对 scheduler_daemon.log 的打开/挂 handler, 而不是比 mtime:
+    # 本机常驻的调度守护进程每 5 分钟写一次该日志, 比 mtime 会随机误报.
+    import builtins
+    import logging
+
+    touched: list[str] = []
+
+    def _note(path):
+        if isinstance(path, (str, bytes, os.PathLike)):
+            name = os.fsdecode(os.fspath(path))
+            if "scheduler_daemon" in name:
+                touched.append(name)
+
+    real_open, real_io_open, real_os_open = builtins.open, io.open, os.open
+    real_fh_init = logging.FileHandler.__init__
+
+    def spy_open(file, *a, **k):
+        _note(file)
+        return real_open(file, *a, **k)
+
+    def spy_io_open(file, *a, **k):
+        _note(file)
+        return real_io_open(file, *a, **k)
+
+    def spy_os_open(path, *a, **k):
+        _note(path)
+        return real_os_open(path, *a, **k)
+
+    def spy_fh_init(self, filename, *a, **k):
+        _note(filename)
+        return real_fh_init(self, filename, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    monkeypatch.setattr(io, "open", spy_io_open)
+    monkeypatch.setattr(os, "open", spy_os_open)
+    monkeypatch.setattr(logging.FileHandler, "__init__", spy_fh_init)
+
     ctx = make_ctx(tmp_path)
     run(
         [
@@ -1556,10 +1590,7 @@ def test_running_tool_does_not_create_scheduler_log(tmp_path):
     )
     source = Path(sfe.__file__).read_text(encoding="utf-8")
     assert "scheduler_daemon" not in source
-    if existed:
-        assert log.stat().st_mtime == mtime
-    else:
-        assert not log.exists()
+    assert touched == []
 
 
 def test_taxonomy_token_failure_refuses_brand_removal(tmp_path, monkeypatch):
