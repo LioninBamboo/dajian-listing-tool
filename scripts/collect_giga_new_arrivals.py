@@ -35,6 +35,35 @@ from src.utils.title_sanitizer import strip_supplier_brand_prefix  # noqa: E402
 
 _VEHICLE_PART_SIGNALS = tuple(x for x in _PART_SIGNALS if x != "mirror")
 
+_TOOL_CANDIDATE_RE = re.compile(
+    r"\b(?:farm\s+jack|floor\s+jack|bottle\s+jack|transmission\s+jack|pallet\s+jack|"
+    r"scissor\s+jack|shop\s+press|hydraulic\s+press|engine\s+stand|engine\s+hoist|"
+    r"shop\s+crane|gantry\s+crane|creeper|pipe\s+bender|tube\s+bender|sandblaster|"
+    r"sand\s+blaster|saw\s*horse|router\s+table|router\s+lift|miter\s+saw\s+stand|"
+    r"table\s+saw\s+stand|tool\s+chest|tool\s+cabinet|tool\s+cart|workbench|work\s+bench|"
+    r"welding\s+table|welding\s+cart|air\s+compressor|torque\s+wrench|impact\s+wrench|"
+    r"bolt\s+cutter|bead\s+breaker|spring\s+compressor|drum\s+dolly|moving\s+dolly|"
+    r"hose\s+crimper|hydraulic\s+pump|winch|chain\s+hoist|anvil|bench\s+vise|"
+    r"drill\s+press|bandsaw|band\s+saw|tile\s+cutter|rebar\s+bender|sheet\s+metal|"
+    r"parts\s+washer|oil\s+drain|waste\s+oil)\b",
+    re.IGNORECASE,
+)
+
+_NON_TOOL_NOISE_RE = re.compile(
+    r"\b(?:sofa|couch|loveseat|vanity|nightstand|bed\s+frame|bunk\s+bed|"
+    r"dining\s+chair|patio\s+chair|cat\s+tree|dog\s+crate)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_tool_candidate(title: str = "", category_path: str = "", description: str = "") -> bool:
+    if _is_vehicle_only_item(title=title, category_path=category_path, description=description):
+        return False
+    blob = f"{title} {category_path}"
+    if _NON_TOOL_NOISE_RE.search(blob):
+        return False
+    return bool(_TOOL_CANDIDATE_RE.search(blob))
+
 
 def _is_vehicle_only_item(title: str = "", category_path: str = "", description: str = "") -> bool:
     low_cat = str(category_path or "").lower()
@@ -77,6 +106,7 @@ def collect_new_arrivals(
     limit: int = 10,
     min_stock: int = 5,
     pages: int = 8,
+    mode: str = "all",
     dry_run: bool = False,
 ) -> list[str]:
     key = os.getenv("DAJIAN_API_KEY", "").strip()
@@ -94,10 +124,12 @@ def collect_new_arrivals(
             if r[0]
         }
 
+        page_size = 500 if mode == "tool" else 100
+        effective_pages = max(1, pages if (mode != "tool" or pages != 8) else 20)
         candidates: list[str] = []
         seen: set[str] = set()
-        for page in range(1, max(1, pages) + 1):
-            recs = dj.get_product_list(page=page, page_size=100, sort=4)
+        for page in range(1, effective_pages + 1):
+            recs = dj.get_product_list(page=page, page_size=page_size, sort=4)
             if not recs:
                 break
             for rec in recs:
@@ -105,7 +137,10 @@ def collect_new_arrivals(
                 title = str((rec or {}).get("productName") or "")
                 if not sku or sku in existing_skus or sku in seen or seller_is_blacklisted(sku):
                     continue
-                if _is_vehicle_only_item(title=title):
+                if mode == "tool":
+                    if not _is_tool_candidate(title=title):
+                        continue
+                elif _is_vehicle_only_item(title=title):
                     continue
                 seen.add(sku)
                 candidates.append(sku)
@@ -135,10 +170,18 @@ def collect_new_arrivals(
                     continue
                 raw_title = str(detail.get("productName") or "").strip()
                 clean_title, _, _ = strip_supplier_brand_prefix(raw_title)
-                if not clean_title or _is_vehicle_only_item(
-                    title=clean_title,
-                    category_path=str(detail.get("categoryPath") or ""),
-                    description=str(detail.get("description") or ""),
+                if not clean_title or (
+                    not _is_tool_candidate(
+                        title=clean_title,
+                        category_path=str(detail.get("categoryPath") or ""),
+                        description=str(detail.get("description") or ""),
+                    )
+                    if mode == "tool"
+                    else _is_vehicle_only_item(
+                        title=clean_title,
+                        category_path=str(detail.get("categoryPath") or ""),
+                        description=str(detail.get("description") or ""),
+                    )
                 ):
                     continue
 
@@ -239,12 +282,14 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--min-stock", type=int, default=5)
     parser.add_argument("--pages", type=int, default=8)
+    parser.add_argument("--mode", choices=("all", "tool"), default="all")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     skus = collect_new_arrivals(
         limit=args.limit,
         min_stock=args.min_stock,
         pages=args.pages,
+        mode=args.mode,
         dry_run=args.dry_run,
     )
     print(",".join(skus))
