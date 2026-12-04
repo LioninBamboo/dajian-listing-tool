@@ -14,6 +14,19 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_live_giga_ingest(monkeypatch):
+    """run_mi_snapshot 的 GigaCloud 外部发掘 (4da449f) 会走真实 eBay Browse;
+    有 .env 凭证时会在 backoff 里长时间重试. 冒烟测试只验证 MI 流水线本身."""
+    from src.plugins.terapeak_research import external_discovery
+
+    monkeypatch.setattr(
+        external_discovery,
+        "ingest_uncollected_for_mi",
+        lambda *a, **k: {"inserted": [], "skipped": {}, "requested": 0},
+    )
+
+
 @pytest.fixture
 def fake_opps():
     return [
@@ -59,7 +72,7 @@ def test_mi_snapshot_pipeline_e2e(monkeypatch, tmp_path, fake_opps):
                         lambda self, min_margin=0.20, max_results=30: fake_opps)
     sent = []
     monkeypatch.setattr(daily_tasks, "send_email",
-                        lambda subj, html: sent.append((subj, html)) or True)
+                        lambda subj, html, **_kw: sent.append((subj, html)) or True)
 
     # 4) 跑一次完整流水线
     result = daily_tasks.run_mi_snapshot(min_margin=0.20, max_results=30)
@@ -147,7 +160,7 @@ def test_mi_snapshot_auto_prepares_pending_and_collected_candidates(monkeypatch,
         "auto_discover_opportunities",
         lambda self, min_margin=0.20, max_results=30: fake_opps,
     )
-    monkeypatch.setattr(daily_tasks, "send_email", lambda subj, html: True)
+    monkeypatch.setattr(daily_tasks, "send_email", lambda subj, html, **_kw: True)
 
     calls = []
 

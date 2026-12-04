@@ -1267,11 +1267,13 @@ class TestF23LongWindow:
 class TestF24DailyDigest:
     """F24 — 每日 MI 摘要邮件"""
 
-    def test_digest_sends_with_thumbnails_and_categories(self, monkeypatch):
+    def test_digest_sends_with_thumbnails_and_categories(self, monkeypatch, tmp_path):
         import daily_tasks
+        # 隔离 reports/：真实仓库当天已有 mi_digest 归档时会走"一日一封"跳过分支
+        monkeypatch.setattr(daily_tasks, "PROJECT_ROOT", tmp_path)
         sent = {}
 
-        def fake_send_email(subject, html):
+        def fake_send_email(subject, html, **_kwargs):
             sent["subject"] = subject
             sent["html"] = html
             return True
@@ -1326,7 +1328,7 @@ class TestF24DailyDigest:
             archived["keep_days"] = keep_days
             return None
 
-        def fake_send_email(subject, html):
+        def fake_send_email(subject, html, **_kwargs):
             called["n"] += 1
             return True
 
@@ -1351,7 +1353,7 @@ class TestF24DailyDigest:
         monkeypatch.setattr(daily_tasks, "PROJECT_ROOT", tmp_path)
         sent = {"n": 0}
 
-        def fake_send_email(subject, html):
+        def fake_send_email(subject, html, **_kwargs):
             sent["n"] += 1
             return True
 
@@ -1413,8 +1415,9 @@ class TestF25DigestArchive:
             captured["keep_days"] = keep_days
             return tmp_path / "x.html"
 
+        monkeypatch.setattr(daily_tasks, "PROJECT_ROOT", tmp_path)
         monkeypatch.setattr(daily_tasks, "_archive_mi_digest_html", fake_archive)
-        monkeypatch.setattr(daily_tasks, "send_email", lambda s, h: True)
+        monkeypatch.setattr(daily_tasks, "send_email", lambda s, h, **_kw: True)
         opps = [{"sku": "A1", "title": "Sofa", "opportunity_score": 80,
                  "suggested_price": 400, "margin_rate": 30.0, "potential_profit": 120,
                  "seller_str_pct": 2.5, "image_url": "https://img.example.com/a1.jpg"}]

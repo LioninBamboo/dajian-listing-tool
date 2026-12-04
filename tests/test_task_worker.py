@@ -233,6 +233,14 @@ def test_windows_live_worker_handle_prevents_lock_deletion(tmp_path):
         with pytest.raises(PermissionError):
             lock_path.unlink()
     finally:
+        # venv 的 python.exe 是启动器, 真正的 worker 是其子进程; 只 terminate
+        # 启动器会留下仍持有 lock 句柄的 worker. 与 scheduler_daemon 一致用
+        # taskkill /T 结束整棵进程树.
+        subprocess.run(
+            ['taskkill', '/PID', str(proc.pid), '/F', '/T'],
+            capture_output=True,
+            check=False,
+        )
         if proc.poll() is None:
             proc.terminate()
         try:

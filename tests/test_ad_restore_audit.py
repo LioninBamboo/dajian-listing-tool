@@ -40,10 +40,11 @@ class EvaluateSkuTests(unittest.TestCase):
         self.assertGreater(result['required_ad_rate'], 0.05)
 
     def test_skip_low_margin_when_below_target(self):
-        # safe_floor_no_ad(safety=5%) ≈ 127.77, safe_floor_with_5%_ad ≈ 135.59
-        # 现价 130 落在中间 → 撑得起 0~5% 之间的广告 → skip_low_margin
+        # 费用模型含 1.3% 国际费 + 10% 税垫 (4443424) 后:
+        # safe_floor_no_ad(safety=5%) ≈ 132.7, safe_floor_with_5%_ad ≈ 142.0
+        # 现价 135 落在中间 → 撑得起 0~5% 之间的广告 (≈1.3%) → skip_low_margin
         sku_info = {'sku': 'S2', 'listing_id': 'L2', 'total_cost': 100.0}
-        result = ara.evaluate_sku(sku_info, live_price=130.0,
+        result = ara.evaluate_sku(sku_info, live_price=135.0,
                                    target_bid=5.0, safety_margin=0.05)
         self.assertEqual(result['decision'], 'skip_low_margin')
         self.assertGreaterEqual(result['required_ad_rate'], 0)

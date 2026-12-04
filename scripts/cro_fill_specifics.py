@@ -95,7 +95,9 @@ def _fill_one(client, matcher, sku: str) -> Dict[str, Any]:
     if not item:
         return {'sku': sku, 'status': 'skipped', 'reason': 'no inventory item'}
     product = (item.get('product') or {})
-    local = _load_local_product(sku)
+    # 本地库只是 live 缺 title/description 时的兜底; live 两者齐全时不读本地库.
+    local = ({} if product.get('title') and product.get('description')
+             else _load_local_product(sku))
     title = (product.get('title') or local.get('title') or sku).strip()
     description = (product.get('description') or local.get('description') or title).strip()
     description = description[:4000] or title[:4000]

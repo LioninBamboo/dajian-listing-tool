@@ -1881,9 +1881,48 @@ def test_pid_alive_win32_never_calls_os_kill(monkeypatch, no_promote_module):
     monkeypatch.setattr(os, "kill", boom_kill)
     monkeypatch.setattr(m.os, "kill", boom_kill)
     monkeypatch.setattr(process_identity.os, "kill", boom_kill)
+    # 真实 Windows 上能拿到本进程的 creation marker (存活判 True); 这里模拟
+    # "拿不到 marker" 才是本用例要锁定的 win32 分支: 不调 os.kill, 判不存活.
+    monkeypatch.setattr(process_identity, "get_process_creation_marker", lambda _pid: None)
 
     assert m.pid_alive(os.getpid()) is False
     assert m.pid_alive(1, "win-filetime:1") is False
+
+
+def _os_lock_nb(fd: int) -> None:
+    """平台对应的非阻塞独占锁 (与 cro_daily_improve._try_exclusive_os_lock 同口径)."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _os_unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _read_held_lock(m, lock_path: Path) -> str:
+    """Windows 的 msvcrt 字节锁会拒绝其它句柄读文件; 持有期间经持有者 fd 读."""
+    if sys.platform == "win32":
+        fd = m._held_lock_fds.get(m._lock_key(lock_path))
+        if fd is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            size = os.fstat(fd).st_size
+            return os.read(fd, size).decode("utf-8")
+    return lock_path.read_text(encoding="utf-8")
 
 
 def test_lock_stores_creation_marker_and_os_lock_is_exclusive(tmp_path, no_promote_module):
@@ -1893,7 +1932,7 @@ def test_lock_stores_creation_marker_and_os_lock_is_exclusive(tmp_path, no_promo
     lock = tmp_path / "locks" / "cro_daily_improve.lock"
     now = _now()
     assert m.acquire_lock(lock, now) is None
-    data = json.loads(lock.read_text(encoding="utf-8"))
+    data = json.loads(_read_held_lock(m, lock))
     assert data["pid"] == os.getpid()
     assert data["creation_marker"] == get_process_creation_marker(os.getpid())
     assert data["creation_marker"]
@@ -1907,7 +1946,7 @@ def test_lock_stores_creation_marker_and_os_lock_is_exclusive(tmp_path, no_promo
     })
     lock.write_text(leftover, encoding="utf-8")
     assert m.acquire_lock(lock, now) is None
-    data = json.loads(lock.read_text(encoding="utf-8"))
+    data = json.loads(_read_held_lock(m, lock))
     assert data["creation_marker"] == get_process_creation_marker(os.getpid())
     m.release_lock(lock)
 
@@ -1945,24 +1984,23 @@ def test_os_lock_single_winner_threads_and_processes(tmp_path, no_promote_module
         thread.join(timeout=5)
     assert results.count(None) == 1
     assert results.count(m.EXIT_LOCK) == 7
-    holder = json.loads(stale.read_text(encoding="utf-8"))
+    holder = json.loads(_read_held_lock(m, stale))
     assert holder["pid"] == os.getpid()
     m.release_lock(stale)
 
-    import fcntl
     lock = tmp_path / "os.lock"
     assert m.acquire_lock(lock, _now()) is None
     fd = os.open(str(lock), os.O_RDWR)
     try:
         with pytest.raises((BlockingIOError, OSError)):
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _os_lock_nb(fd)
     finally:
         os.close(fd)
     m.release_lock(lock)
     fd = os.open(str(lock), os.O_RDWR)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(fd, fcntl.LOCK_UN)
+        _os_lock_nb(fd)
+        _os_unlock(fd)
     finally:
         os.close(fd)
 

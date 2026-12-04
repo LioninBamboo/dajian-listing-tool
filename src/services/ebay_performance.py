@@ -331,7 +331,14 @@ class EbayPerformanceService:
             if not records:
                 return self._zero_traffic_entry()
             parsed = self._parse_traffic_records(data)
-            return parsed.get(lid) or next(iter(parsed.values()))
+            if lid in parsed:
+                return parsed[lid]
+            if parsed:
+                return next(iter(parsed.values()))
+            # The listing_ids filter pins the response to this listing, so a
+            # record without dimensionValues still belongs to it.
+            pinned = {**data, "records": [{**records[0], "dimensionValues": [{"value": lid}]}]}
+            return self._parse_traffic_records(pinned).get(lid)
         except Exception as exc:
             logger.error("Analytics per-listing exception for %s: %s", lid, exc)
             return None

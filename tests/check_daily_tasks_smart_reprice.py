@@ -14,7 +14,7 @@ class DailySummarySmartRepriceTests(unittest.TestCase):
     def test_daily_summary_uses_smart_reprice_thumbnail_title_and_reason(self):
         captured = {}
 
-        def fake_send_email(subject, body, attachments=None):
+        def fake_send_email(subject, body, attachments=None, **_kwargs):
             captured["subject"] = subject
             captured["body"] = body
             return True

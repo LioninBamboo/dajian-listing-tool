@@ -586,11 +586,13 @@ def test_matcher_does_not_emit_invalid_furniture_leaves():
 
 
 def test_edge_empty_stored_unknown_head_holds():
-    decision = resolve_category_decision("Bathroom Vanity Hutch with Mirror", "", "", "", "", index=INDEX)
+    # "Bathroom Vanity ..." 自 7fdf49e/918515f 起是已知 vanity 族, 不再是未知 head;
+    # 这里用仍无已知 head 的 hutch 标题验证 "空 stored + 未知 head → hold".
+    decision = resolve_category_decision("Decorative Hutch with Mirror", "", "", "", "", index=INDEX)
     assert decision.kind == "unknown"
     assert decision_category_id(decision, "", index=INDEX) is None
     gated, action = __import__("src.utils.category_decision", fromlist=["apply_category_write_gate"]).apply_category_write_gate(
-        "", "32878", "Bathroom Vanity Hutch with Mirror", listing_status="READY", index=INDEX
+        "", "32878", "Decorative Hutch with Mirror", listing_status="READY", index=INDEX
     )
     assert (gated, action) == (None, "hold_empty")
 
