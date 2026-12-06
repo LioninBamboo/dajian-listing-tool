@@ -6,7 +6,7 @@ dimensions from GigaCloud product attributes.
 """
 import re
 from html import unescape
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Mapping, Sequence
 
 
 def extract_numeric_lbs(text: str) -> Optional[float]:
@@ -607,8 +607,287 @@ def populate_dimension_aspects(aspects: Dict[str, list], attrs: Dict[str, Any]) 
                     print(f"   [DIM-ADD] {aspect_key}: '{new_val}' (from source attributes)")
             aspects[aspect_key] = [new_val]
             updated[aspect_key] = new_val
-    
+
+    # Repair existing Item Depth when present, using explicit source depth or width (never length when length > width).
+    if 'Item Depth' in aspects:
+        expected_depth = resolve_expected_item_depth(attrs=attrs, dims=dims)
+        if expected_depth:
+            new_depth = f"{expected_depth} in"
+            old_depth = aspects.get('Item Depth', [None])[0] if aspects.get('Item Depth') else None
+            if old_depth != new_depth:
+                print(f"   [DIM-FIX] Item Depth: '{old_depth}' -> '{new_depth}' (from source attributes)")
+                aspects['Item Depth'] = [new_depth]
+                updated['Item Depth'] = new_depth
+
     return updated
+
+
+_EXCLUDED_DEPTH_KEY_RE = re.compile(
+    r'\b(?:seat|inner|interior|inside|drawer|shelf|cushion|arm|back|package|shipping|carton|box|sink|basin|bowl|cutout|pocket)\b',
+    re.IGNORECASE,
+)
+_EXPLICIT_DEPTH_KEY_RE = re.compile(
+    r'^(?:assembled|overall|product|vanity|cabinet|table|unit)?\s*depth(?:\s*\([^)]*\))?$',
+    re.IGNORECASE,
+)
+_DEPTH_TEXT_LINE_RE = re.compile(
+    r'(?:assembled|overall|product|item)\s+depth(?:\s*\([^)]*\))?\s*[:：]\s*(\d+(?:\.\d+)?)\s*(?:["”]|in(?:ches?)?|\')?',
+    re.IGNORECASE,
+)
+_DEPTH_TRIPLET_PART_RE = r'(\d+(?:\.\d+)?)\s*(?:["”\']|in(?:ches?)?\.?)?\s*\(?\s*([lwdh])\s*\)?'
+_DEPTH_TRIPLET_RE = re.compile(
+    rf'{_DEPTH_TRIPLET_PART_RE}\s*[x×*]\s*{_DEPTH_TRIPLET_PART_RE}\s*[x×*]\s*{_DEPTH_TRIPLET_PART_RE}',
+    re.IGNORECASE,
+)
+_NON_OVERALL_DEPTH_CONTEXT_RE = re.compile(
+    r'(?:internal|interior|inside|storage|compartment|opening|space|cubby|niche|fridge|'
+    r'seat|inner|drawer|shelf|cushion|package|shipping|carton|box|mirror|sink|basin|bowl)\b'
+    r'(?:\s+(?:size|dimensions?|space|area|is))?\s*[:\-–]?\s*$',
+    re.IGNORECASE,
+)
+_NON_OVERALL_DEPTH_PREFIX_WINDOW_RE = re.compile(
+    r'\b(?:internal|interior|inside|underneath|storage|compartment|opening|cubby|niche|fridge|'
+    r'seat|inner|drawer|shelf|cushion|package|shipping|carton|box|mirror|sink|basin|bowl)\b',
+    re.IGNORECASE,
+)
+_NON_OVERALL_DEPTH_SUFFIX_RE = re.compile(
+    r'^\s*(?:compartment|storage|space|opening|cubby|niche|drawer|shelf|interior|cabinet|insert)\b',
+    re.IGNORECASE,
+)
+
+
+_SEGMENT_BREAK_RE = re.compile(r'(?:\n|[|/;]|(?<!\d)\.(?!\d))')
+
+
+def _triplet_clause_prefix(prefix: str) -> str:
+    """Keep only the current structured clause before a triplet match."""
+    parts = _SEGMENT_BREAK_RE.split(prefix)
+    return parts[-1] if parts else prefix
+
+
+_EXPLICIT_OVERALL_PREFIX_RE = re.compile(
+    r'\b(?:overall|assembled|product|item|vanity|cabinet|table|unit)\s*(?:dimensions?|size)?\s*[:：]?\s*$',
+    re.IGNORECASE,
+)
+
+
+def extract_explicit_source_depth(
+    attrs: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    source_title: str = "",
+    source_description: str = "",
+) -> Optional[float]:
+    """Extract explicit overall/front-to-back depth from structured attrs, specs, or labeled triplets.
+
+    Intentionally ignores seat/drawer/inner/package depths and bare ``300D`` fabric tokens.
+    """
+    candidates_dicts = [d for d in (attrs, specs) if isinstance(d, Mapping)]
+    priority_keys = (
+        'Assembled Depth (in.)',
+        'Assembled Depth',
+        'Overall Depth',
+        'Product Depth',
+        'Depth',
+    )
+    for source_dict in candidates_dicts:
+        for key in priority_keys:
+            val = source_dict.get(key)
+            if val:
+                d = extract_numeric_inches(str(val))
+                if d and 0 < d <= 500:
+                    return d
+        for raw_key, raw_val in source_dict.items():
+            key_str = str(raw_key or "").strip()
+            if not key_str or _EXCLUDED_DEPTH_KEY_RE.search(key_str):
+                continue
+            if _EXPLICIT_DEPTH_KEY_RE.match(key_str):
+                d = extract_numeric_inches(str(raw_val or ""))
+                if d and 0 < d <= 500:
+                    return d
+
+    text_blobs: list[tuple[bool, str]] = []
+    for source_dict in candidates_dicts:
+        for key in ('Product Dimensions', 'Overall Dimensions', 'Dimensions', 'Size'):
+            val = source_dict.get(key)
+            if val:
+                text_blobs.append((True, _clean_text(str(val))))
+    if source_title:
+        text_blobs.append((False, _clean_text(source_title)))
+    if source_description:
+        text_blobs.append((False, _clean_text(source_description)))
+
+    for is_overall_field, blob in text_blobs:
+        if not blob:
+            continue
+        for match in _DEPTH_TRIPLET_RE.finditer(blob):
+            prefix = blob[max(0, match.start() - 72):match.start()]
+            clause_prefix = _triplet_clause_prefix(prefix)
+            suffix = blob[match.end():match.end() + 28]
+            if _NON_OVERALL_DEPTH_CONTEXT_RE.search(clause_prefix) or _NON_OVERALL_DEPTH_SUFFIX_RE.search(suffix):
+                continue
+            if (
+                not is_overall_field
+                and not _EXPLICIT_OVERALL_PREFIX_RE.search(clause_prefix)
+                and _NON_OVERALL_DEPTH_PREFIX_WINDOW_RE.search(clause_prefix)
+            ):
+                continue
+            axis_map: Dict[str, float] = {}
+            valid_triplet = True
+            for i in range(1, 7, 2):
+                num = float(match.group(i))
+                axis = match.group(i + 1).lower()
+                if num <= 0 or num > 500 or axis in axis_map:
+                    valid_triplet = False
+                    break
+                axis_map[axis] = round(num, 1)
+            if valid_triplet and 'd' in axis_map and any(ax in axis_map for ax in ('w', 'l', 'h')):
+                return axis_map['d']
+
+        for match in _DEPTH_TEXT_LINE_RE.finditer(blob):
+            d = round(float(match.group(1)), 1)
+            if 0 < d <= 500:
+                return d
+
+    return None
+
+
+def resolve_expected_item_depth(
+    attrs: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    source_title: str = "",
+    source_description: str = "",
+    dims: Optional[Mapping[str, Optional[float]]] = None,
+) -> Optional[float]:
+    """Return the trusted front-to-back depth for optional Item Depth repairs."""
+    explicit = extract_explicit_source_depth(
+        attrs=attrs,
+        specs=specs,
+        source_title=source_title,
+        source_description=source_description,
+    )
+    if explicit is not None:
+        return explicit
+    resolved_dims = dict(dims) if isinstance(dims, Mapping) else extract_all_dimensions(dict(attrs or {}))
+    width = resolved_dims.get("width")
+    return float(width) if width and width > 0 else None
+
+
+def validate_item_depth(
+    live_depth: Optional[float],
+    *,
+    source_length: Optional[float] = None,
+    source_width: Optional[float] = None,
+    source_height: Optional[float] = None,
+    live_length: Optional[float] = None,
+    live_width: Optional[float] = None,
+    live_height: Optional[float] = None,
+    explicit_source_depth: Optional[float] = None,
+    tolerance: float = 1.0,
+) -> Optional[str]:
+    """Validate optional Item Depth against explicit depth and Length/Width orientation.
+
+    Returns a descriptive error string when Item Depth contradicts source/live axes, or None when clean.
+    """
+    if live_depth is None:
+        return None
+    if live_depth <= 0 or live_depth > 500:
+        return f"Item Depth={live_depth:g} is out of valid furniture range"
+
+    if explicit_source_depth is not None:
+        if abs(live_depth - explicit_source_depth) > tolerance:
+            return (
+                f"Item Depth={live_depth:g}\" does not match explicit source depth "
+                f"{explicit_source_depth:g}\""
+            )
+        return None
+
+    ref_length = source_length if source_length is not None else live_length
+    ref_width = source_width if source_width is not None else live_width
+    has_source_pair = source_length is not None and source_width is not None
+    has_ref_pair = ref_length is not None and ref_width is not None
+
+    if has_ref_pair and abs(live_depth - ref_length) > tolerance and abs(live_depth - ref_width) > tolerance:
+        if has_source_pair:
+            return (
+                f"Item Depth={live_depth:g}\" does not match source depth/width "
+                f"({ref_width:g}\") or length ({ref_length:g}\")"
+            )
+        return (
+            f"Item Depth={live_depth:g}\" does not match Item Width ({ref_width:g}\") "
+            f"or Item Length ({ref_length:g}\")"
+        )
+
+    if (
+        has_ref_pair
+        and ref_length > ref_width + tolerance
+        and abs(live_depth - ref_length) <= tolerance
+        and abs(live_depth - ref_width) > tolerance
+    ):
+        return (
+            f"Item Depth={live_depth:g}\" matches Item Length ({ref_length:g}\") "
+            f"instead of front-to-back depth/width ({ref_width:g}\")"
+        )
+
+    return None
+
+
+def _aspect_text(aspects: Optional[Mapping[str, Any]], key: str) -> str:
+    value = (aspects or {}).get(key)
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else ""
+    return str(value or "").strip()
+
+
+def validate_optional_item_depth_aspect(
+    aspects: Optional[Mapping[str, Any]],
+    *,
+    attributes: Optional[Mapping[str, Any]] = None,
+    specs: Optional[Mapping[str, Any]] = None,
+    source_title: str = "",
+    source_description: str = "",
+    tolerance: float = 1.0,
+) -> Optional[tuple[str, str]]:
+    """Validate optional ``Item Depth`` aspect against source dims/depth and aspect orientation.
+
+    Returns ``(error_message, expected_evidence)`` when inconsistent, or ``None`` when valid/absent.
+    """
+    depth_text = _aspect_text(aspects, "Item Depth")
+    if not depth_text:
+        return None
+    live_depth = extract_numeric_inches(depth_text)
+    if live_depth is None:
+        return None
+
+    src_dims = extract_all_dimensions(dict(attributes or {})) if attributes else {}
+    if source_description and (src_dims.get("length") is None or src_dims.get("width") is None):
+        desc_dims = extract_product_dimensions_from_text(source_description)
+        for axis in ("length", "width", "height"):
+            if src_dims.get(axis) is None and desc_dims.get(axis) is not None:
+                src_dims[axis] = desc_dims[axis]
+
+    explicit_depth = extract_explicit_source_depth(
+        attributes,
+        specs,
+        source_title,
+        source_description,
+    )
+    depth_error = validate_item_depth(
+        live_depth,
+        source_length=src_dims.get("length"),
+        source_width=src_dims.get("width"),
+        source_height=src_dims.get("height"),
+        live_length=extract_numeric_inches(_aspect_text(aspects, "Item Length")),
+        live_width=extract_numeric_inches(_aspect_text(aspects, "Item Width")),
+        live_height=extract_numeric_inches(_aspect_text(aspects, "Item Height")),
+        explicit_source_depth=explicit_depth,
+        tolerance=tolerance,
+    )
+    if not depth_error:
+        return None
+    evidence = str(
+        explicit_depth if explicit_depth is not None else (src_dims.get("width") or "NOT_FOUND")
+    )
+    return depth_error, evidence
 
 
 def build_package_weight_and_size(

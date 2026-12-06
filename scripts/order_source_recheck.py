@@ -50,6 +50,7 @@ import os  # noqa: E402
 
 from src.services.source_refresh import refresh_skus  # noqa: E402
 from src.utils.claim_diff_engine import build_source_constraints, detect_claim_violations  # noqa: E402
+from src.utils.dimension_helpers import validate_optional_item_depth_aspect  # noqa: E402
 from src.services.listing_qc import resolve_qc_profile  # noqa: E402
 from src.utils.store_profile import get_store_profile  # noqa: E402
 
@@ -353,6 +354,22 @@ def check_sku_against_fresh_source(conn, ebay_client, sku: str) -> list[dict]:
                         "detail": f"{aspect_key}: live={live_value} vs source={source_value} (>{tolerance} tolerance)",
                     }
                 )
+        depth_check = validate_optional_item_depth_aspect(
+            live["aspects"],
+            attributes=attributes,
+            specs=specs,
+            source_title=source_title or "",
+            source_description=source_description or "",
+        )
+        if depth_check:
+            depth_error, _ = depth_check
+            issues.append(
+                {
+                    "type": "measurement_drift",
+                    "severity": "CRITICAL",
+                    "detail": depth_error,
+                }
+            )
     elif qc_profile == "motors":
         issues.extend(
             _check_fitment_drift(ebay_client, sku, listing_id, optimization_json)

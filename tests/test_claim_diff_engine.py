@@ -307,3 +307,160 @@ def test_still_detects_real_massage_claim():
         {"Massage Functions": ["Full Body"]},
     )
     assert any(v.claim_text == "massage" for v in violations)
+
+
+def test_vanity_n710p293309c_faucet_and_assembly_contradictions_detected():
+    source = build_source_constraints(
+        {"Assembly Required": "Yes", "Product Type": "Single Bathroom Vanity"},
+        {"Faucet Mount": "4 inch Centerset"},
+        'Bathroom vanity with ceramic sink. 4" Centerset faucet will fit (faucet not include).',
+        '24" Bathroom Vanity with Ceramic Sink',
+    )
+    violations = detect_claim_violations(
+        source,
+        '24" Bathroom Vanity with Sink',
+        (
+            '<p>Pre-configured plumbing ready: no separate faucet cutouts needed.</p>'
+            '<p>Built for smooth setup—no assembly headaches or compromises on finish or function.</p>'
+        ),
+        {"Assembly Required": ["Yes"], "Material": ["MDF", "Ceramic"]},
+    )
+    types = {v.claim_type for v in violations}
+    assert "faucet_cutout_contradiction" in types
+    assert "assembly_contradiction" in types
+
+
+def test_faucet_variants_and_inclusion_contradictions():
+    source = build_source_constraints(
+        {"Assembly Required": "Yes"},
+        {"Faucet Mount": "Single Hole (faucet not included)"},
+        "Single hole faucet mount; faucet not included. Includes assembly hardware.",
+        '30" Bathroom Vanity',
+    )
+    for bad_desc in (
+        "No separate faucet cutouts or mounting hassles.",
+        "No separate faucet or drain needed for installation.",
+        "No faucet holes needed with this vanity.",
+        "No separate installation needed.",
+    ):
+        vs = detect_claim_violations(source, '30" Bathroom Vanity', bad_desc, {"Assembly Required": ["Yes"]})
+        assert any(v.claim_type == "faucet_cutout_contradiction" for v in vs), bad_desc
+
+    inc_vs = detect_claim_violations(
+        source,
+        '30" Bathroom Vanity',
+        "Comes with a brushed nickel faucet and pop-up drain.",
+        {"Assembly Required": ["Yes"], "Items Included": ["Ceramic Sink", "Faucet"]},
+    )
+    assert any(v.claim_type == "faucet_inclusion_contradiction" for v in inc_vs)
+
+
+def test_assembly_contradiction_variants_and_negative_false_positive_guards():
+    source = build_source_constraints(
+        {"Assembly Required": "Yes"},
+        {},
+        "21 panels flat-pack cabinet. Assembly required.",
+        '24" Bathroom Vanity',
+    )
+    for bad_phrase in (
+        "no assembly headaches",
+        "no assembly frustration",
+        "no assembly compromises",
+        "no assembly confusion",
+        "No Assembly Guesswork",
+        "requires no assembly",
+        "little to no assembly",
+        "zero assembly",
+    ):
+        vs = detect_claim_violations(
+            source,
+            '24" Bathroom Vanity',
+            f"<p>Enjoy {bad_phrase} with this cabinet.</p>",
+            {"Assembly Required": ["Yes"]},
+        )
+        assert any(v.claim_type == "assembly_contradiction" for v in vs), bad_phrase
+
+    # Legitimate phrases that MUST NOT be flagged as contradictions
+    safe_source = build_source_constraints(
+        {"Assembly Required": "Yes"},
+        {},
+        'Pre-drilled 3 faucet holes for 4" centerset faucet (faucet not included). Ceramic sink included.',
+        '24" Bathroom Vanity with Ceramic Sink',
+    )
+    for safe_copy in (
+        "Pre-drilled top: no on-site drilling required and hassle-free assembly.",
+        "Complete vanity & basin kit: no separate sink purchase needed and easy assembly.",
+        "Effortless assembly with no assembly experience needed; no assembly tools required beyond a screwdriver.",
+        "Smart functionality without assembly complexity or frustration.",
+    ):
+        vs = detect_claim_violations(
+            safe_source,
+            '24" Bathroom Vanity',
+            safe_copy,
+            {"Assembly Required": ["Yes"]},
+        )
+        assert not any(
+            v.claim_type in ("faucet_cutout_contradiction", "assembly_contradiction")
+            for v in vs
+        ), safe_copy
+
+    # Non-plumbing cable/decorative cutouts & LED bulb must never false-trigger
+    tv_source = build_source_constraints(
+        {},
+        {},
+        "TV stand with cable cutouts in back panel. Integrated LED fan with no separate bulb needed.",
+        "70 in TV Stand",
+    )
+    tv_vs = detect_claim_violations(
+        tv_source,
+        "70 in TV Stand",
+        "Built-in cable cutouts and hollow-cutout backrest; no drilling needed for freestanding placement.",
+        {},
+    )
+    assert not any(v.claim_type == "faucet_cutout_contradiction" for v in tv_vs)
+
+
+def test_faucet_accessory_in_items_included_is_not_faucet_inclusion():
+    from src.utils.claim_diff_engine import find_faucet_cutout_contradictions
+
+    constraints = {"source_text": '4" Centerset faucet will fit (faucet not include)'}
+    ok = find_faucet_cutout_contradictions(
+        constraints, "", "", {"Items Included": ["Cabinet", "Faucet Hole Cover", "Faucet Deck Plate"]}
+    )
+    assert [v for v in ok if v.claim_type == "faucet_inclusion_contradiction"] == []
+
+    bad = find_faucet_cutout_contradictions(
+        constraints, "", "", {"Items Included": ["Cabinet", "Faucet Hole Cover", "Chrome Faucet"]}
+    )
+    assert [v.claim_type for v in bad] == ["faucet_inclusion_contradiction"]
+
+
+def test_assembly_copy_backed_by_source_no_assembly_text_is_not_flagged():
+    from src.utils.claim_diff_engine import _check_assembly_contradictions
+
+    # Source copy explicitly says no assembly; listing aspect says Yes.
+    mirror = _check_assembly_contradictions(
+        {"source_text": "Easily hung on the wall without any assembly."},
+        "",
+        "Hang it on the wall without any assembly in minutes.",
+        {"Assembly Required": "Yes"},
+    )
+    assert mirror == []
+
+    # Structured source says Yes but its copy says no assembly: source conflict, manual.
+    bean_bag = _check_assembly_contradictions(
+        {"source_text": "<li>Instant Expansion & Versatile UseNo assembly required! Arrives vacuum-compressed.</li>", "expected_assembly": "Yes"},
+        "",
+        "Instant Expansion & Zero Assembly: simply unbox and unfold.",
+        {"Assembly Required": "Yes"},
+    )
+    assert bean_bag == []
+
+    # Spec tables that say "fully assembled size" must not disable the check.
+    vanity = _check_assembly_contradictions(
+        {"source_text": "Fully assembled size: 24 x 18 x 34 in. 21 panels, 2 people 2 hours.", "expected_assembly": "Yes"},
+        "",
+        "Built to last - no assembly headaches or compromises.",
+        {"Assembly Required": "Yes"},
+    )
+    assert [v.claim_text for v in vanity] == ["no assembly headaches"]

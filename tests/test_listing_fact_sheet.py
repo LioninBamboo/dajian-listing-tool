@@ -1038,3 +1038,30 @@ class TestAluminumAluminiumSpelling:
             for v in violations
         )
 
+
+def test_compare_fact_sheets_catches_depth_faucet_cutout_and_assembly_contradictions():
+    source = dict(
+        SOURCE_SHEET,
+        features=["4 inch centerset faucet mount", "faucet not included", "assembly required"],
+        dimensions={"length": 24.0, "width": 18.1, "height": 34.0, "depth": None, "weight": 83.78},
+    )
+    live = dict(
+        SOURCE_SHEET,
+        features=["no separate faucet cutouts needed"],
+        dimensions={"length": 24.0, "width": 18.1, "height": 34.0, "depth": 24.0, "weight": 83.78},
+    )
+    violations = compare_fact_sheets(
+        source,
+        live,
+        live_text="No separate faucet cutouts needed. No assembly headaches on finish or function.",
+        source_text='4" Centerset faucet will fit (faucet not include). Assembly Required: Yes.',
+    )
+    claim_types = {v["claim_type"] for v in violations}
+    assert "semantic_dimension" in claim_types
+    assert "faucet_cutout_contradiction" in claim_types
+    assert "assembly_contradiction" in claim_types
+
+    # Feature-only comparison (no live_text/source_text) still catches negative cutout contradiction
+    feat_only = compare_fact_sheets(source, live)
+    assert any(v["claim_type"] == "faucet_cutout_contradiction" for v in feat_only)
+

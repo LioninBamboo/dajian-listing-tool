@@ -6,7 +6,11 @@ import re
 
 
 REQUIRED_MEASUREMENT_ASPECT_KEYS = ('Item Length', 'Item Width', 'Item Height')
-OPTIONAL_MEASUREMENT_ASPECT_KEYS = ('Item Weight',)
+OPTIONAL_MEASUREMENT_ASPECT_KEYS = ('Item Depth', 'Item Weight')
+OPTIONAL_MEASUREMENT_MAX_VALUES = {
+    'Item Depth': 500,
+    'Item Weight': 2000,
+}
 MEASUREMENT_ASPECT_KEYS = REQUIRED_MEASUREMENT_ASPECT_KEYS + OPTIONAL_MEASUREMENT_ASPECT_KEYS
 PLACEHOLDER_ASPECT_VALUES = {
     'see description',
@@ -66,7 +70,7 @@ def measurement_validation_errors(aspects: dict) -> list[str]:
         value = first_aspect_text(aspects, key)
         if not value:
             continue
-        issue = measurement_issue(value, max_value=2000)
+        issue = measurement_issue(value, max_value=OPTIONAL_MEASUREMENT_MAX_VALUES.get(key, 2000))
         if issue == "placeholder":
             errors.append(f"placeholder measurement aspect: {key}={value}")
             continue

@@ -46,6 +46,7 @@ from src.utils.claim_source_coverage import (
 from src.utils.claim_strip import claim_matches_text, claim_pattern, collapse_ws, normalize_entities
 from src.utils.listing_quality_gate import (
     ASSEMBLY_NO_REQUIRED_PATTERNS,
+    ASSEMBLY_YES_CONTRADICTION_PATTERNS,
     CLAIM_PATTERNS,
 )
 from src.utils.logs_codec import append_log
@@ -732,7 +733,7 @@ def _patterns_for_claim(
         return edits
 
     if claim_type.startswith("assembly_"):
-        for raw in ASSEMBLY_NO_REQUIRED_PATTERNS:
+        for raw in ASSEMBLY_YES_CONTRADICTION_PATTERNS:
             edits.append((re.compile(raw, re.I), None))
         edits.append((BARE_NO_ASSEMBLY_RE, None))
         edits.append((re.compile(r"\bfully\s+assembled\b", re.I), None))

@@ -412,7 +412,7 @@ def build_source_constraints(
 
     # Unique foldable arbiter — same inputs as listing_quality_gate / audit missing_foldable.
     # Critical: includes source_title (previous bug: title-only "Folding …" was invisible).
-    from src.utils.listing_quality_gate import source_supports_foldable
+    from src.utils.listing_quality_gate import infer_assembly_decision, source_supports_foldable
 
     if source_supports_foldable(
         source_title=source_title,
@@ -421,6 +421,14 @@ def build_source_constraints(
         specs=specs,
     ):
         supported_features.add("foldable")
+
+    assembly_decision = infer_assembly_decision(
+        source_title=source_title,
+        source_description=source_description,
+        attributes=attrs,
+        specs=specs,
+    )
+    expected_assembly = assembly_decision.get("required")
 
     # For quantities, we simply extract numbers associated with keywords if possible,
     # but for this basic engine, we can leave counts mostly empty, relying on the source text
@@ -439,6 +447,7 @@ def build_source_constraints(
         "source_text": source_text,
         "counts": counts,
         "naturally_foldable": any(w in source_title.lower() for w in NATURALLY_FOLDABLE_KEYWORDS),
+        "expected_assembly": expected_assembly,
     }
 
 
@@ -450,13 +459,15 @@ def detect_claim_violations(
 ) -> list[ClaimViolation]:
     """主入口：检测 generated 中所有不被 source 支持的声明。"""
     violations = []
-    
+
     violations.extend(_check_material_claims(source_constraints, generated_aspects, generated_title, generated_description))
     violations.extend(_check_wood_species_claims(source_constraints, generated_aspects, generated_title, generated_description))
     violations.extend(_check_feature_claims(source_constraints, generated_aspects, generated_title, generated_description))
     violations.extend(_check_quantity_claims(source_constraints, generated_aspects, generated_title, generated_description))
     violations.extend(_check_certification_claims(source_constraints, generated_title, generated_description))
-    
+    violations.extend(find_faucet_cutout_contradictions(source_constraints, generated_title, generated_description, generated_aspects))
+    violations.extend(_check_assembly_contradictions(source_constraints, generated_title, generated_description, generated_aspects))
+
     return violations
 
 
@@ -689,4 +700,253 @@ def _check_certification_claims(
                     auto_fixable=True,
                 ))
                 
+    return violations
+
+
+_FAUCET_EXCLUDED_RE = re.compile(
+    r"\bfaucet\s*(?:\([^)]*\)\s*)?(?:is\s+|are\s+)?not\s+includ(?:ed|e)\b|"
+    r"\bnot\s+includ(?:ed|e)\s*(?:[:：]|\s).*?\bfaucet\b|"
+    r"\bwithout\s+(?:a\s+)?faucet\b|"
+    r"\bfaucet\s+(?:excluded|sold\s+separately)\b|"
+    r"\b(?:does\s+not|doesn['’]t)\s+include\s+(?:a\s+)?faucet\b",
+    re.IGNORECASE,
+)
+_FAUCET_MOUNT_OR_HOLES_RE = re.compile(
+    r"\bfaucet\s+(?:mount|hole|holes|cutout|cutouts|opening|openings|center|spacing)\b|"
+    r"\b(?:centerset|center-?set|widespread|single[\s-]+hole|3[\s-]+hole)\s+(?:faucet|pre-?drilled)\b|"
+    r"\bpre-?drilled\b.{0,45}\b(?:faucet|holes?)\b|"
+    r"\bfaucet\s+will\s+fit\b|"
+    r"\bfit\s+(?:a\s+)?(?:single[\s-]+hole|\d+[\s\"'\-]*inch|\d+\s*\"|centerset|widespread)\s*faucet\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_NO_CUTOUT_SOURCE_RE = re.compile(
+    r"\bno\s+(?:separate\s+)?(?:faucet\s+)?cutouts?(?:\s+(?:needed|required|necessary))?\b|"
+    r"\bwithout\s+(?:a\s+)?(?:faucet\s+)?cutouts?\b|"
+    r"\bno\s+cutouts?\b",
+    re.IGNORECASE,
+)
+_FAUCET_INCLUDED_SOURCE_RE = re.compile(
+    r"\bfaucet\s+(?:is\s+)?included\b|\bincludes?\s+(?:a\s+|the\s+)?(?:\w+\s+){0,2}faucet\b|\bwith\s+faucet\b",
+    re.IGNORECASE,
+)
+_FAUCET_ACCESSORY_RE = re.compile(
+    r"\bfaucet\s+(?:holes?\s+)?(?:covers?|caps?|plugs?|deck\s+plates?|escutcheons?)\b",
+    re.IGNORECASE,
+)
+_PLUMBING_CONTEXT_RE = re.compile(
+    r"\b(?:vanity|bathroom\s+sink|ceramic\s+sink|basin|drain\s+hole|overflow)\b",
+    re.IGNORECASE,
+)
+
+
+def _find_field_regex_match(
+    pattern: str,
+    title_text: str,
+    desc_text: str,
+    aspects_text: str,
+) -> tuple[str, str] | None:
+    for location, text in (
+        ("title", title_text),
+        ("description", desc_text),
+        ("aspects", aspects_text),
+    ):
+        if not text:
+            continue
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            return location, match.group(0)
+    return None
+
+
+def find_faucet_cutout_contradictions(
+    source_constraints: Mapping[str, Any] | None,
+    generated_title: str,
+    generated_description: str,
+    generated_aspects: Mapping[str, Any] | None = None,
+) -> list[ClaimViolation]:
+    """Detect negative faucet/cutout claims or false faucet inclusion against plumbing source specs."""
+    constraints = source_constraints or {}
+    source_text = str(constraints.get("source_text") or "")
+    source_lower = source_text.lower()
+    title_text = str(generated_title or "")
+    desc_text = _strip_html_text(generated_description or "")
+    aspects = dict(generated_aspects or {})
+    aspects_text = _get_generated_text("", "", aspects)
+
+    source_faucet_excluded = bool(_FAUCET_EXCLUDED_RE.search(source_lower))
+    source_faucet_mount_or_holes = bool(_FAUCET_MOUNT_OR_HOLES_RE.search(source_lower))
+    source_explicit_no_cutout = bool(_EXPLICIT_NO_CUTOUT_SOURCE_RE.search(source_lower))
+    source_faucet_included = bool(_FAUCET_INCLUDED_SOURCE_RE.search(source_lower)) and not source_faucet_excluded
+    plumbing_context = (
+        source_faucet_mount_or_holes
+        or source_faucet_excluded
+        or bool(_PLUMBING_CONTEXT_RE.search(f"{source_lower} {title_text.lower()} {desc_text.lower()}"))
+    )
+
+    violations: list[ClaimViolation] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def _add(claim_type: str, claim_text: str, location: str, evidence: str, severity: str = "CRITICAL") -> None:
+        key = (claim_type, claim_text.lower(), location)
+        if key in seen:
+            return
+        seen.add(key)
+        violations.append(
+            ClaimViolation(
+                claim_type=claim_type,
+                claim_text=claim_text,
+                location=location,
+                source_evidence=evidence,
+                severity=severity,
+                auto_fixable=True,
+            )
+        )
+
+    cutout_rules: list[tuple[str, bool, str, str]] = [
+        (
+            r"\bno\s+(?:separate\s+)?(?:faucet|sink|plumbing|tap|drain)\s+cutouts?(?:\s+(?:needed|required|necessary))?\b",
+            not source_explicit_no_cutout,
+            "faucet cutout/holes required" if source_faucet_mount_or_holes else "plumbing cutout spec",
+            "CRITICAL",
+        ),
+        (
+            r"\bno\s+(?:separate\s+)?cutouts?\s+(?:needed|required|necessary)\b",
+            plumbing_context and not source_explicit_no_cutout,
+            "faucet cutout/holes required" if source_faucet_mount_or_holes else "vanity/sink cutout spec",
+            "CRITICAL",
+        ),
+        (
+            r"\bno\s+(?:separate\s+)?faucet(?:\s+(?:or|and)\s+(?:drain|mounting|hardware|cutouts?))?\s+(?:needed|required|necessary)\b|"
+            r"\bno\s+faucet\s+(?:holes?|openings?|mounts?)\s+(?:needed|required|necessary)\b",
+            (source_faucet_mount_or_holes or source_faucet_excluded or plumbing_context) and not source_faucet_included,
+            "faucet not included / faucet mount specified" if (source_faucet_excluded or source_faucet_mount_or_holes) else "vanity/sink faucet spec",
+            "CRITICAL",
+        ),
+        (
+            r"\bno\s+separate\s+installation\s+(?:needed|required|necessary)\b",
+            (source_faucet_mount_or_holes or source_faucet_excluded)
+            and not re.search(r"\bno\s+(?:separate\s+)?installation\s+(?:needed|required)\b", source_lower),
+            "faucet mount / faucet installation required",
+            "HIGH",
+        ),
+    ]
+
+    for pattern, active, evidence, severity in cutout_rules:
+        if not active:
+            continue
+        hit = _find_field_regex_match(pattern, title_text, desc_text, aspects_text)
+        if hit:
+            loc, phrase = hit
+            _add("faucet_cutout_contradiction", phrase, loc, evidence, severity=severity)
+
+    if source_faucet_excluded:
+        stripped_title = _FAUCET_EXCLUDED_RE.sub(" ", title_text)
+        stripped_desc = _FAUCET_EXCLUDED_RE.sub(" ", desc_text)
+        inc_hit = _find_field_regex_match(
+            r"\b(?:includes?|comes?\s+with|equipped\s+with|supplied\s+with|comes\s+complete\s+with)\s+"
+            r"(?:a\s+|the\s+)?(?:\w+\s+){0,2}faucet\b",
+            stripped_title,
+            stripped_desc,
+            "",
+        )
+        if inc_hit:
+            loc, phrase = inc_hit
+            _add("faucet_inclusion_contradiction", phrase, loc, "faucet not included", severity="CRITICAL")
+        items_included = aspects.get("Items Included")
+        if isinstance(items_included, list):
+            items_text = " ".join(str(x) for x in items_included)
+        else:
+            items_text = str(items_included or "")
+        items_stripped = _FAUCET_EXCLUDED_RE.sub(" ", items_text)
+        # Faucet accessories (hole covers, deck plates) are not a faucet.
+        items_stripped = _FAUCET_ACCESSORY_RE.sub(" ", items_stripped)
+        if items_stripped and re.search(r"\bfaucet\b", items_stripped, re.IGNORECASE) and not re.search(r"\bno\s+faucet\b", items_stripped, re.IGNORECASE):
+            _add("faucet_inclusion_contradiction", items_text.strip(), "aspects.Items Included", "faucet not included", severity="CRITICAL")
+
+    return violations
+
+
+_SOURCE_NO_ASSEMBLY_RE = re.compile(
+    r"\bno\s+assembly\s+(?:is\s+)?(?:required|needed|necessary)\b|"
+    r"\brequires?\s+no\s+assembly\b|"
+    r"\bzero\s+assembly\b|"
+    r"\bassembly[-\s]free\b|"
+    r"\bno\s+need\s+(?:for|to)\s+assembl\w*\b|"
+    r"\b(?:does\s+not|doesn['’]t|do\s+not|don['’]t)\s+(?:require|need)\s+(?:any\s+)?assembly\b|"
+    r"\bwithout\s+(?:any\s+)?assembly(?!\s+(?:headaches?|frustrations?|hassles?|tools?|instructions?|manuals?|guides?|experience|skills?))\b",
+    re.IGNORECASE,
+)
+
+
+def _check_assembly_contradictions(
+    source_constraints: Mapping[str, Any],
+    generated_title: str,
+    generated_description: str,
+    generated_aspects: Mapping[str, Any],
+) -> list[ClaimViolation]:
+    from src.utils.listing_quality_gate import (
+        find_assembly_contradiction_phrases,
+        infer_source_assembly_required,
+    )
+
+    source_text = str(source_constraints.get("source_text") or "")
+    # If the source copy itself explicitly says no assembly, the listing copy is
+    # source-backed (or the source contradicts itself): that is a manual call for
+    # the gate's assembly conflict path, not an auto-fixable claim violation.
+    # Split glued HTML text such as "Versatile UseNo assembly required".
+    source_plain = re.sub(r"([a-z])([A-Z])", r"\1 \2", _strip_html_text(source_text)) if source_text else ""
+    if source_plain and _SOURCE_NO_ASSEMBLY_RE.search(source_plain):
+        return []
+
+    source_expected = source_constraints.get("expected_assembly")
+    if not source_expected:
+        if source_text:
+            source_expected = infer_source_assembly_required(source_description=source_text)
+
+    aspect_raw = (generated_aspects or {}).get("Assembly Required")
+    if isinstance(aspect_raw, list):
+        aspect_val = str(aspect_raw[0] if aspect_raw else "").strip()
+    else:
+        aspect_val = str(aspect_raw or "").strip()
+
+    aspect_norm = aspect_val.lower()
+    if source_expected == "Yes":
+        effective_expected = "Yes"
+    elif not source_expected and aspect_norm == "yes":
+        effective_expected = "Yes"
+    else:
+        return []
+
+    violations: list[ClaimViolation] = []
+    if source_expected == "Yes" and aspect_norm == "no":
+        violations.append(
+            ClaimViolation(
+                claim_type="assembly_contradiction",
+                claim_text="Assembly Required: No",
+                location="aspects.Assembly Required",
+                source_evidence="Assembly Required: Yes",
+                severity="HIGH",
+                auto_fixable=True,
+            )
+        )
+
+    seen_phrases: set[tuple[str, str]] = set()
+    for location, text in (("title", generated_title or ""), ("description", generated_description or "")):
+        if not text:
+            continue
+        for phrase in find_assembly_contradiction_phrases(text, effective_expected):
+            key = (location, phrase.lower())
+            if key in seen_phrases:
+                continue
+            seen_phrases.add(key)
+            violations.append(
+                ClaimViolation(
+                    claim_type="assembly_contradiction",
+                    claim_text=phrase,
+                    location=location,
+                    source_evidence="Assembly Required: Yes",
+                    severity="HIGH",
+                    auto_fixable=True,
+                )
+            )
     return violations

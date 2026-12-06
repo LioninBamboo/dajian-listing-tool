@@ -795,3 +795,48 @@ def test_tool_table_item_weight_not_confused_with_load_capacity(monkeypatch):
         source_specs={},
     )
     assert not any(v.get("claim_type") == "semantic_capacity" for v in det)
+
+
+def test_furniture_run_listing_qc_blocks_vanity_cutout_assembly_and_depth_blindspots():
+    src_attrs = {
+        "Assembled Length (in.)": "24.0",
+        "Assembled Width (in.)": "18.1",
+        "Assembled Height (in.)": "34.0",
+        "Product Weight (lbs.)": "83.78",
+        "Assembly Required": "Yes",
+        "Main Material": "MDF",
+        "Color": "White",
+    }
+    src_specs = {"Faucet Mount": '4" Centerset'}
+    src_desc = 'Bathroom vanity with ceramic sink. 4" Centerset faucet will fit (faucet not include). Assembly Required: Yes.'
+    candidate = {
+        "title": '24" Bathroom Vanity with Ceramic Sink',
+        "description": (
+            "<div><p>Pre-configured vanity with no separate faucet cutouts needed and "
+            "no assembly headaches on finish or function.</p></div>"
+        ),
+        "categoryId": "175749",
+        "aspects": {
+            "Brand": ["AquaVerve"],
+            "Type": ["Vanity Cabinet"],
+            "Assembly Required": ["Yes"],
+            "Item Length": ["24.0 in"],
+            "Item Width": ["18.1 in"],
+            "Item Height": ["34.0 in"],
+            "Item Depth": ["24.0 in"],
+            "Item Weight": ["83.78 lbs"],
+        },
+    }
+    result = listing_qc.run_listing_qc(
+        sku="N710P293309C",
+        candidate=candidate,
+        source_title='24" Bathroom Vanity with Ceramic Sink',
+        source_description=src_desc,
+        source_attributes=src_attrs,
+        source_specs=src_specs,
+        qc_profile="furniture",
+        fact_sheet_conn=None,
+    )
+    assert result["status"] == "blocked"
+    fact_types = {v["claim_type"] for v in result["fact_sheet_violations"]}
+    assert {"faucet_cutout_contradiction", "assembly_contradiction", "semantic_dimension"} <= fact_types

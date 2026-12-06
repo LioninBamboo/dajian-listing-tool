@@ -15,9 +15,13 @@ from urllib.parse import urlparse
 
 from src.utils.dimension_helpers import (
     extract_all_dimensions,
+    extract_numeric_inches,
     extract_product_dimensions_from_text,
     extract_product_weight_from_text,
     replace_description_measurements,
+    resolve_expected_item_depth,
+    validate_item_depth,
+    validate_optional_item_depth_aspect,
 )
 from src.utils.product_context_signals import (
     compound_product_family,
@@ -1083,6 +1087,30 @@ ASSEMBLY_NO_REQUIRED_PATTERNS = (
     r"\bready\s+to\s+use\s+right\s+out\s+of\s+the\s+box\b",
 )
 
+# Shared by detection and rewrite so both skip benign uses
+# ("without assembly tools/instructions/...").
+_WITHOUT_ASSEMBLY_PATTERN = (
+    r"\bwithout\s+(?:any\s+)?assembly(?!\s+(?:headaches?|frustrations?|hassles?|stress|worries|worry|complexit(?:y|ies)|confusions?|guesswork|struggles?|delays?|issues?|problems?|trouble|pain|effort|tools?|experience|instructions?|manuals?|guides?|videos?|diagrams?|skills?))\b"
+)
+
+ASSEMBLY_YES_CONTRADICTION_EXTRA_PATTERNS = (
+    r"\brequires?\s+no\s+assembly\b",
+    r"\bdoes\s+not\s+require\s+any\s+assembly\b",
+    r"\bdoesn['’]t\s+require\s+(?:any\s+)?assembly\b",
+    r"\b(?:does|do)\s+not\s+need\s+(?:any\s+)?assembly\b",
+    r"\bdoesn['’]t\s+need\s+(?:any\s+)?assembly\b",
+    r"\bno\s+need\s+(?:for|to)\s+assembl\w*\b",
+    r"\bzero\s+assembly\b",
+    r"\blittle\s+to\s+no\s+assembly\b",
+    r"\bminimal\s+to\s+no\s+assembly\b",
+    _WITHOUT_ASSEMBLY_PATTERN,
+    r"\bno\s+assembly\s+(?:headaches?|frustrations?|hassles?|stress|worries|worry|compromises?|confusions?|guesswork|struggles?|delays?|issues?|problems?|trouble|pain|effort)\b",
+)
+
+ASSEMBLY_YES_CONTRADICTION_PATTERNS = (
+    ASSEMBLY_NO_REQUIRED_PATTERNS + ASSEMBLY_YES_CONTRADICTION_EXTRA_PATTERNS
+)
+
 ASSEMBLY_YES_REQUIRED_PATTERNS = (
     r"\brequires\s+assembly\b",
     r"\bassembly\s+(?:is\s+)?required\b",
@@ -1291,12 +1319,15 @@ def _upsert_assembly_specs_row(description: str, expected: str) -> str:
     return f"{updated[:match.start()]}{table_start}{new_body}{table_end}{updated[match.end():]}"
 
 
-def find_assembly_description_contradictions(description: str, expected: str | None) -> list[str]:
+def _iter_assembly_contradiction_matches(description: str, expected: str | None) -> list[tuple[str, str]]:
+    """Return ``(pattern, matched_phrase)`` pairs where text contradicts expected assembly."""
     if not expected:
         return []
-    text = _plain_text(description).lower()
+    plain = _plain_text(description)
+    text = plain.lower()
     if expected == "No":
-        found: list[str] = []
+        found: list[tuple[str, str]] = []
+        seen_patterns: set[str] = set()
         for match in re.finditer(r"\bassembly\s+required\b", text, flags=re.IGNORECASE):
             before = text[max(0, match.start() - 30): match.start()]
             after = text[match.end(): match.end() + 120]
@@ -1304,10 +1335,12 @@ def find_assembly_description_contradictions(description: str, expected: str | N
                 continue
             if re.search(r"\b(?:no|not\s+required|not\s+needed|false)\b", after, flags=re.IGNORECASE):
                 continue
-            found.append(r"\bassembly\s+required\b")
+            pat = r"\bassembly\s+required\b"
+            found.append((pat, plain[match.start():match.end()]))
+            seen_patterns.add(pat)
             break
         positive_scan_text = text
-        for pattern in ASSEMBLY_NO_REQUIRED_PATTERNS:
+        for pattern in ASSEMBLY_YES_CONTRADICTION_PATTERNS:
             positive_scan_text = re.sub(pattern, " ", positive_scan_text, flags=re.IGNORECASE)
         # Stale package-includes lines from an earlier Yes rewrite are not
         # assembly-required claims when the aspect already says No.
@@ -1323,19 +1356,30 @@ def find_assembly_description_contradictions(description: str, expected: str | N
                 before = positive_scan_text[max(0, match.start() - 30): match.start()]
                 if re.search(r"\b(?:no|not)\b", before):
                     continue
-                found.append(pattern)
+                if pattern not in seen_patterns:
+                    found.append((pattern, match.group(0)))
+                    seen_patterns.add(pattern)
                 matched = True
                 break
             if matched:
                 break
-        return list(dict.fromkeys(found))
+        return found
 
-    patterns = ASSEMBLY_NO_REQUIRED_PATTERNS
-    found: list[str] = []
-    for pattern in patterns:
-        if re.search(pattern, text, flags=re.IGNORECASE):
-            found.append(pattern)
+    found = []
+    for pattern in ASSEMBLY_YES_CONTRADICTION_PATTERNS:
+        match = re.search(pattern, plain, flags=re.IGNORECASE)
+        if match:
+            found.append((pattern, match.group(0)))
     return found
+
+
+def find_assembly_contradiction_phrases(description: str, expected: str | None) -> list[str]:
+    """Return concrete surface phrases in ``description`` contradicting ``expected`` assembly."""
+    return [phrase for _, phrase in _iter_assembly_contradiction_matches(description, expected)]
+
+
+def find_assembly_description_contradictions(description: str, expected: str | None) -> list[str]:
+    return [pattern for pattern, _ in _iter_assembly_contradiction_matches(description, expected)]
 
 
 def rewrite_assembly_copy(description: str, expected: str | None) -> str:
@@ -1369,6 +1413,26 @@ def rewrite_assembly_copy(description: str, expected: str | None) -> str:
             (
                 r"\bready\s+to\s+use\s+right\s+out\s+of\s+the\s+box\b",
                 "ready to use after assembly",
+            ),
+            (
+                r"\bno\s+assembly\s+(?:headaches?|frustrations?|hassles?|stress|worries|worry|confusions?|guesswork|struggles?|delays?|issues?|problems?|trouble|pain|effort)\s+or\s+compromises\b",
+                "step-by-step assembly with no compromises",
+            ),
+            (
+                r"\bno\s+assembly\s+(?:headaches?|frustrations?|hassles?|stress|worries|worry|compromises?|confusions?|guesswork|struggles?|delays?|issues?|problems?|trouble|pain|effort)\b",
+                "step-by-step assembly",
+            ),
+            (
+                r"\brequires?\s+no\s+assembly\b",
+                "requires assembly",
+            ),
+            (
+                r"\bdoes\s+not\s+require\s+any\s+assembly\b|\bdoesn['’]t\s+require\s+(?:any\s+)?assembly\b|\b(?:does|do)\s+not\s+need\s+(?:any\s+)?assembly\b|\bdoesn['’]t\s+need\s+(?:any\s+)?assembly\b|\bno\s+need\s+(?:for|to)\s+assembl\w*\b",
+                "requires assembly",
+            ),
+            (
+                r"\b(?:little|minimal)\s+to\s+no\s+assembly\b|\bzero\s+assembly\b|" + _WITHOUT_ASSEMBLY_PATTERN,
+                "assembly required",
             ),
         )
     else:
@@ -2627,6 +2691,32 @@ def normalize_generated_listing(
 
     seeded_attributes = _seed_attributes_from_description(attributes, opt.get("description", ""))
     updates = _fill_measurement_aspects(opt["aspects"], seeded_attributes)
+    if "Item Depth" in opt["aspects"]:
+        expected_depth = resolve_expected_item_depth(
+            attrs=seeded_attributes,
+            specs=specs,
+            source_title=source_title,
+            source_description=source_description,
+        )
+        if expected_depth is not None:
+            formatted_depth = _format_measurement(expected_depth, "in")
+            opt["aspects"]["Item Depth"] = [formatted_depth]
+            updates["Item Depth"] = formatted_depth
+        else:
+            live_depth = extract_numeric_inches(first_aspect_text(opt["aspects"], "Item Depth"))
+            live_length = extract_numeric_inches(first_aspect_text(opt["aspects"], "Item Length"))
+            live_width = extract_numeric_inches(first_aspect_text(opt["aspects"], "Item Width"))
+            if live_depth is not None and validate_item_depth(
+                live_depth,
+                live_length=live_length,
+                live_width=live_width,
+            ):
+                if live_width and live_width > 0:
+                    formatted_depth = _format_measurement(live_width, "in")
+                    opt["aspects"]["Item Depth"] = [formatted_depth]
+                    updates["Item Depth"] = formatted_depth
+                else:
+                    opt["aspects"].pop("Item Depth", None)
     _apply_profile_rules(opt, profile, preserve_category=preserve_category)
     sanitize_placeholder_aspects(opt["aspects"], title=opt["title"], category_id=str(opt.get("categoryId") or ""))
     _apply_profile_rules(opt, profile, preserve_category=preserve_category)
@@ -3795,8 +3885,25 @@ def validate_listing_quality(
 
     for error in measurement_validation_errors(aspects):
         code = "missing_measurement" if "missing measurement" in error else "invalid_measurement"
-        field_match = re.search(r"Item (?:Length|Width|Height|Weight)", error)
+        field_match = re.search(r"Item (?:Length|Width|Height|Depth|Weight)", error)
         issues.append(ListingQualityIssue(code, error, field=field_match.group(0) if field_match else None))
+
+    depth_check = validate_optional_item_depth_aspect(
+        aspects,
+        attributes=attributes,
+        specs=specs,
+        source_title=source_title,
+        source_description=source_description,
+    )
+    if depth_check:
+        depth_error, _ = depth_check
+        issues.append(
+            ListingQualityIssue(
+                "invalid_measurement",
+                f"invalid measurement aspect: {depth_error}",
+                field="Item Depth",
+            )
+        )
 
     from src.services.auto_technical_prompt import resolve_effective_listing_profile
 
@@ -3852,7 +3959,7 @@ def validate_listing_quality(
                         field="Assembly Required",
                     )
                 )
-            contradictions = find_assembly_description_contradictions(description, expected_assembly)
+            contradictions = find_assembly_description_contradictions(f"{title}\n{description}", expected_assembly)
             if contradictions:
                 issues.append(
                     ListingQualityIssue(
@@ -3988,7 +4095,32 @@ def validate_listing_quality(
         )
 
     # ── Layer 2 claim violations as quality issues ──
-    stored_violations = (source_facts.get("claim_violations") or [])
+    stored_violations = list(source_facts.get("claim_violations") or [])
+    existing_claim_keys = {
+        (cv.get("claim_type"), cv.get("claim_text"), cv.get("location"))
+        for cv in stored_violations
+        if isinstance(cv, Mapping)
+    }
+    from src.utils.claim_diff_engine import build_source_constraints, find_faucet_cutout_contradictions
+
+    fallback_constraints = build_source_constraints(
+        attrs=attributes,
+        specs=specs,
+        source_description=source_description,
+        source_title=source_title,
+    )
+    for cv in find_faucet_cutout_contradictions(fallback_constraints, title, description, aspects):
+        key = (cv.claim_type, cv.claim_text, cv.location)
+        if key not in existing_claim_keys:
+            existing_claim_keys.add(key)
+            stored_violations.append(
+                {
+                    "claim_type": cv.claim_type,
+                    "claim_text": cv.claim_text,
+                    "location": cv.location,
+                    "severity": cv.severity,
+                }
+            )
     for cv in stored_violations:
         if cv.get("severity") in ("CRITICAL", "HIGH"):
             issues.append(

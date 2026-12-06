@@ -958,14 +958,65 @@ def merge_deterministic_fact_violations(
     """
     source_attributes = source_attributes or {}
     source_specs = source_specs or {}
+    from src.utils.claim_diff_engine import (
+        _check_assembly_contradictions,
+        build_source_constraints,
+        find_faucet_cutout_contradictions,
+    )
+    from src.utils.dimension_helpers import validate_optional_item_depth_aspect
+
+    cand_title = str(candidate.get("title") or "")
+    cand_desc = str(candidate.get("description") or "")
+    cand_aspects = candidate.get("aspects") if isinstance(candidate.get("aspects"), Mapping) else {}
+    constraints = build_source_constraints(
+        attrs=source_attributes,
+        specs=source_specs,
+        source_description=source_description,
+        source_title=source_title,
+    )
+    extra_det: list[dict[str, Any]] = []
+    for cv in (
+        *find_faucet_cutout_contradictions(constraints, cand_title, cand_desc, cand_aspects),
+        *_check_assembly_contradictions(constraints, cand_title, cand_desc, cand_aspects),
+    ):
+        extra_det.append(
+            {
+                "claim_type": cv.claim_type,
+                "claim_text": cv.claim_text,
+                "severity": cv.severity,
+                "source_evidence": cv.source_evidence,
+            }
+        )
+
+    depth_check = validate_optional_item_depth_aspect(
+        cand_aspects,
+        attributes=source_attributes,
+        specs=source_specs,
+        source_title=source_title,
+        source_description=source_description,
+    )
+    if depth_check:
+        depth_err, depth_evidence = depth_check
+        extra_det.append(
+            {
+                "claim_type": "semantic_dimension",
+                "claim_text": f"depth: {depth_err}",
+                "severity": "CRITICAL",
+                "source_evidence": depth_evidence,
+            }
+        )
+
     det = [
         _serialize_fact_violation(item)
-        for item in motors_deterministic_fact_violations(
-            candidate,
-            source_title=source_title,
-            source_description=source_description,
-            source_attributes=source_attributes,
-            source_specs=source_specs,
+        for item in (
+            *motors_deterministic_fact_violations(
+                candidate,
+                source_title=source_title,
+                source_description=source_description,
+                source_attributes=source_attributes,
+                source_specs=source_specs,
+            ),
+            *extra_det,
         )
     ]
     supported_own = explicit_supported_own_weight_tokens(

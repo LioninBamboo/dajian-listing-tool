@@ -30,15 +30,81 @@ from src.utils.dimension_helpers import (
     extract_product_dimensions_from_text,
     find_weight,
     find_dimension,
+    resolve_expected_item_depth,
     # Called at the description-normalization step below but never imported, so
     # every optimization silently logged "name ... is not defined" and skipped
     # measurement normalization — descriptions could keep numbers that disagree
     # with the forced Item Length/Width/Height aspects.
     replace_description_measurements,
 )
-from src.utils.claim_diff_engine import build_source_constraints, FEATURE_CLAIM_PATTERNS
+from src.utils.claim_diff_engine import (
+    _FAUCET_EXCLUDED_RE,
+    _FAUCET_MOUNT_OR_HOLES_RE,
+    FEATURE_CLAIM_PATTERNS,
+    build_source_constraints,
+)
 from src.utils.store_profile import get_store_profile
 from src.utils.title_sanitizer import normalize_listing_title_for_ebay
+
+
+_OPTIMIZER_SYSTEM_RULES = (
+    "ABSOLUTE RULES:\n"
+    "1. NEVER add features, materials, or capabilities not present in the source data\n"
+    "2. NEVER upgrade materials (e.g., glass→tempered glass, PU leather→genuine leather, MDF→solid wood)\n"
+    "3. NEVER add specific counts/positions not in source data (e.g., '5-position', '3-tier')\n"
+    "4. NEVER claim certifications not in source (TSA, UL, ASTM, etc.)\n"
+    "5. If source says a generic term, keep it generic (e.g., 'wood' stays 'wood', not 'oak')\n"
+    "6. For Features aspect: ONLY include features with explicit source evidence\n"
+    "7. NEVER invent negative plumbing/cutout/inclusion claims (e.g., 'no separate faucet cutouts needed', "
+    "'no faucet needed', or 'faucet included' when source specifies faucet holes/mounts or faucet not included)\n"
+    "8. NEVER contradict assembly requirements (when assembly is required, NEVER write 'no assembly headaches', "
+    "'no assembly frustration', 'no assembly compromises', 'zero assembly', 'requires no assembly', or 'assembly-free')\n"
+    "9. For Item Depth: use front-to-back depth (normally Width/Depth, NEVER left-to-right Item Length)"
+)
+
+
+def sanitize_llm_dimension_aspects(
+    aspects: dict,
+    *,
+    dimensions: dict,
+    attributes: dict | None = None,
+    specs: dict | None = None,
+    source_title: str = "",
+    source_description: str = "",
+) -> None:
+    """Repair or drop AI-generated Product Dimensions and Item Depth without copying Length."""
+    if not isinstance(aspects, dict):
+        return
+    if "Product Dimensions" in aspects:
+        if dimensions.get("length") and dimensions.get("width") and dimensions.get("height"):
+            aspects["Product Dimensions"] = [
+                f'{dimensions["length"]}"L x {dimensions["width"]}"W x {dimensions["height"]}"H'
+            ]
+            print("   ✓ Fixed Product Dimensions from extracted data")
+        else:
+            print(f"   ⚠️ Removing AI-generated Product Dimensions (cannot verify): {aspects['Product Dimensions']}")
+            del aspects["Product Dimensions"]
+
+    if "Item Depth" in aspects:
+        width_val = None
+        if dimensions.get("width") not in (None, ""):
+            try:
+                width_val = float(dimensions["width"])
+            except (TypeError, ValueError):
+                width_val = None
+        expected_depth = resolve_expected_item_depth(
+            attrs=attributes,
+            specs=specs,
+            source_title=source_title,
+            source_description=source_description,
+            dims={"width": width_val},
+        )
+        if expected_depth is not None and expected_depth > 0:
+            aspects["Item Depth"] = [f"{round(float(expected_depth), 1)} in"]
+            print(f"   ✓ Fixed Item Depth from front-to-back depth: {aspects['Item Depth'][0]}")
+        else:
+            print(f"   ⚠️ Removing AI-generated Item Depth (cannot verify): {aspects['Item Depth']}")
+            del aspects["Item Depth"]
 
 
 def _ebay_title(title: str, *, source_title: str = "") -> str:
@@ -654,7 +720,15 @@ class QwenOptimizer:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": "You are a faithful product listing writer that outputs only valid JSON. You must ONLY describe features, materials, and capabilities that are explicitly stated in the source data provided.\n\nABSOLUTE RULES:\n1. NEVER add features, materials, or capabilities not present in the source data\n2. NEVER upgrade materials (e.g., glass→tempered glass, PU leather→genuine leather, MDF→solid wood)\n3. NEVER add specific counts/positions not in source data (e.g., '5-position', '3-tier')\n4. NEVER claim certifications not in source (TSA, UL, ASTM, etc.)\n5. If source says a generic term, keep it generic (e.g., 'wood' stays 'wood', not 'oak')\n6. For Features aspect: ONLY include features with explicit source evidence\n\nYou MAY rephrase for marketing appeal, but you must NOT add factual claims."},
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a faithful product listing writer that outputs only valid JSON. "
+                            "You must ONLY describe features, materials, and capabilities that are explicitly stated in the source data provided.\n\n"
+                            f"{_OPTIMIZER_SYSTEM_RULES}\n\n"
+                            "You MAY rephrase for marketing appeal, but you must NOT add factual claims."
+                        ),
+                    },
                     {"role": "user", "content": prompt}
                 ],
                 response_format={"type": "json_object"},
@@ -689,7 +763,16 @@ class QwenOptimizer:
                 if not any(u in weight_str.lower() for u in ['lb', 'kg', 'oz']):
                     weight_str = f"{weight_str} lbs"
                 data["aspects"]["Item Weight"] = [weight_str]
-            
+
+            sanitize_llm_dimension_aspects(
+                data["aspects"],
+                dimensions=dimensions,
+                attributes=attributes,
+                specs=specs,
+                source_title=original_title,
+                source_description=original_description or "",
+            )
+
             # Add standard aspects
             if "MPN" not in data["aspects"]:
                 data["aspects"]["MPN"] = ["Does Not Apply"]
@@ -718,6 +801,17 @@ class QwenOptimizer:
         counts = constraints.get("counts", {})
         for name, count in counts.items():
             lines.append(f"- {name} count: {count}")
+        if constraints.get("expected_assembly") == "Yes":
+            lines.append(
+                "- Assembly: REQUIRED (Assembly Required = Yes — NEVER write 'no assembly required', "
+                "'requires no assembly', 'zero assembly', 'assembly-free', or 'no assembly headaches/frustration/compromises')"
+            )
+        source_lower = str(constraints.get("source_text") or "").lower()
+        if _FAUCET_MOUNT_OR_HOLES_RE.search(source_lower) or _FAUCET_EXCLUDED_RE.search(source_lower):
+            lines.append(
+                "- Faucet / Cutouts: Strictly preserve source faucet hole/mount & exclusion facts — "
+                "NEVER claim 'no separate faucet cutouts needed', 'no faucet needed', or 'faucet included' unless explicitly supported"
+            )
         return "\n".join(lines)
 
     def optimize_arttoy_listing(self, original_title, original_description, attributes=None, specs=None, market_intel=None):
@@ -1353,7 +1447,7 @@ class QwenOptimizer:
    - "Pattern": ["Solid", "Striped", "Geometric", "Floral"]
    - "Theme": ["Modern", "Nature", "Sports", "Animals"]
    - "Unit of Measurement": ["in"]
-   - "Item Depth": ["XX in"]
+   - "Item Depth": ["XX in (front-to-back depth, NOT left-to-right Item Length)"]
    - "Seat Height": ["XX in"]
    - "Seat Width": ["XX in"]
    - "Seat Depth": ["XX in"]
@@ -1399,7 +1493,16 @@ class QwenOptimizer:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": "You are a faithful product listing writer that outputs only valid JSON. You must ONLY describe features, materials, and capabilities that are explicitly stated in the source data provided.\n\nABSOLUTE RULES:\n1. NEVER add features, materials, or capabilities not present in the source data\n2. NEVER upgrade materials (e.g., glass→tempered glass, PU leather→genuine leather, MDF→solid wood)\n3. NEVER add specific counts/positions not in source data (e.g., '5-position', '3-tier')\n4. NEVER claim certifications not in source (TSA, UL, ASTM, etc.)\n5. If source says a generic term, keep it generic (e.g., 'wood' stays 'wood', not 'oak')\n6. For Features aspect: ONLY include features with explicit source evidence\n\nYou MAY rephrase for marketing appeal, but you must NOT add factual claims. Keep description HTML under 3500 characters. Fill at least 15-20 item specifics using eBay standard values."},
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a faithful product listing writer that outputs only valid JSON. "
+                            "You must ONLY describe features, materials, and capabilities that are explicitly stated in the source data provided.\n\n"
+                            f"{_OPTIMIZER_SYSTEM_RULES}\n\n"
+                            "You MAY rephrase for marketing appeal, but you must NOT add factual claims. "
+                            "Keep description HTML under 3500 characters. Fill at least 15-20 item specifics using eBay standard values."
+                        ),
+                    },
                     {"role": "user", "content": prompt}
                 ],
                 response_format={"type": "json_object"},
@@ -1482,22 +1585,15 @@ class QwenOptimizer:
                     print(f"   [WARN] Failed to normalize description measurements: {desc_fix_e}")
             
             # CLEAN AI-hallucinated dimension fields that don't match source data
-            # Remove "Product Dimensions" and "Item Depth" if AI fabricated them
-            for halluc_key in ["Product Dimensions", "Item Depth"]:
-                if halluc_key in data["aspects"]:
-                    # Only keep if we can verify against extracted dimensions
-                    if dimensions["length"] and dimensions["width"] and dimensions["height"]:
-                        # Rebuild correct Product Dimensions from extracted data
-                        if halluc_key == "Product Dimensions":
-                            data["aspects"]["Product Dimensions"] = [f'{dimensions["length"]}"L x {dimensions["width"]}"W x {dimensions["height"]}"H']
-                            print(f"   ✓ Fixed Product Dimensions from extracted data")
-                        elif halluc_key == "Item Depth":
-                            # Item Depth = Length for eBay
-                            data["aspects"]["Item Depth"] = [f"{dimensions['length']} in"]
-                            print(f"   ✓ Fixed Item Depth from extracted data")
-                    else:
-                        print(f"   ⚠️ Removing AI-generated {halluc_key} (cannot verify): {data['aspects'][halluc_key]}")
-                        del data["aspects"][halluc_key]
+            # Remove/repair "Product Dimensions" and "Item Depth" without ever setting Item Depth = Length.
+            sanitize_llm_dimension_aspects(
+                data["aspects"],
+                dimensions=dimensions,
+                attributes=attributes,
+                specs=specs,
+                source_title=original_title,
+                source_description=original_description or "",
+            )
             
             # Remove aspects that AI might have hallucinated or are not applicable
             # These should only be present if actually extracted from source data

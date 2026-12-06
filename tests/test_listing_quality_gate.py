@@ -2651,3 +2651,117 @@ def test_kit_evidence_ignores_size_and_model_numbers():
     )
     assert issue is not None
     assert issue.code == "invented_kit_size"
+
+
+def test_quality_gate_vanity_three_blind_spots_blocked_and_depth_repaired():
+    from src.utils.listing_quality_gate import (
+        find_assembly_description_contradictions,
+        rewrite_assembly_copy,
+    )
+
+    attrs = {
+        "Assembly Required": "Yes",
+        "Assembled Length (in.)": "24.0",
+        "Assembled Width (in.)": "18.1",
+        "Assembled Height (in.)": "34.0",
+        "Product Weight (lbs.)": "83.78",
+        "Main Material": "MDF",
+        "Color": "White",
+    }
+    specs = {"Faucet Mount": '4" Centerset'}
+    src_desc = 'Bathroom vanity with ceramic sink. 4" Centerset faucet will fit (faucet not include). Assembly Required: Yes.'
+    bad_html = ensure_store_description_template(
+        (
+            '<div style="max-width:900px"><h3>KEY FEATURES</h3><ul>'
+            "<li>No separate faucet cutouts needed.</li>"
+            "<li>No assembly headaches or compromises on finish or function.</li>"
+            "<li>Assembly Required: Yes - setup is required before use.</li>"
+            "</ul><h3>SPECIFICATIONS</h3><table>"
+            "<tr><td>Overall Dimensions (L×W×H)</td><td>24.0 × 18.1 × 34.0 inches</td></tr>"
+            "<tr><td>Weight</td><td>83.78 lbs</td></tr>"
+            "</table></div>"
+        ),
+        title='24" Bathroom Vanity with Ceramic Sink',
+        source_description=src_desc,
+        attributes=attrs,
+        specs=specs,
+        aspects={"Item Length": ["24.0 in"], "Item Width": ["18.1 in"], "Item Height": ["34.0 in"]},
+    )
+    issues = validate_listing_quality(
+        {
+            "title": '24" Bathroom Vanity with Ceramic Sink',
+            "description": bad_html,
+            "categoryId": "175749",
+            "aspects": {
+                "Brand": ["AquaVerve"],
+                "Type": ["Vanity Cabinet"],
+                "Assembly Required": ["Yes"],
+                "Item Length": ["24.0 in"],
+                "Item Width": ["18.1 in"],
+                "Item Height": ["34.0 in"],
+                "Item Depth": ["24.0 in"],
+                "Item Weight": ["83.78 lbs"],
+            },
+        },
+        source_title='24" Bathroom Vanity with Ceramic Sink',
+        source_description=src_desc,
+        attributes=attrs,
+        specs=specs,
+        images=["img1", "img2"],
+    )
+    codes = {i.code for i in issues}
+    assert "invalid_measurement" in codes
+    assert "assembly_description_contradiction" in codes
+    assert "claim_violation_faucet_cutout_contradiction" in codes
+
+    # Safe phrases must stay unflagged under expected="Yes"
+    assert find_assembly_description_contradictions("Hassle-free and easy assembly with no assembly tools required.", "Yes") == []
+    assert find_assembly_description_contradictions("Effortless assembly with no assembly experience needed.", "Yes") == []
+    # Contradictions must flag and clean via rewrite_assembly_copy
+    assert find_assembly_description_contradictions("No assembly headaches or compromises.", "Yes")
+    cleaned = rewrite_assembly_copy("Built for easy setup—no assembly headaches or compromises.", "Yes")
+    assert find_assembly_description_contradictions(cleaned, "Yes") == []
+
+    # normalize_generated_listing repairs Item Depth=24.0 in -> 18.1 in when present
+    normalized = normalize_generated_listing(
+        {
+            "title": '24" Bathroom Vanity with Ceramic Sink',
+            "description": bad_html,
+            "categoryId": "175749",
+            "aspects": {
+                "Brand": ["AquaVerve"],
+                "Type": ["Vanity Cabinet"],
+                "Item Length": ["24.0 in"],
+                "Item Width": ["18.1 in"],
+                "Item Height": ["34.0 in"],
+                "Item Depth": ["24.0 in"],
+            },
+        },
+        source_title='24" Bathroom Vanity with Ceramic Sink',
+        source_description=src_desc,
+        attributes=attrs,
+        specs=specs,
+        images=["img1", "img2"],
+    )
+    assert normalized["aspects"]["Item Depth"] == ["18.1 in"]
+
+
+def test_without_assembly_instructions_is_not_assembly_contradiction():
+    from src.utils.listing_quality_gate import find_assembly_contradiction_phrases
+
+    for text in (
+        "Comes without assembly instructions; see the video guide.",
+        "Set up without assembly manuals or special skills.",
+        "Easy to follow even without assembly skills.",
+    ):
+        assert find_assembly_contradiction_phrases(text, "Yes") == [], text
+    assert find_assembly_contradiction_phrases("Ready to use without assembly, right out of the box.", "Yes") == ["without assembly"]
+
+
+def test_rewrite_assembly_copy_keeps_benign_without_assembly_phrases():
+    from src.utils.listing_quality_gate import rewrite_assembly_copy
+
+    benign = "Sturdy frame you can set up without assembly tools or special skills."
+    assert rewrite_assembly_copy(benign, "Yes").startswith(benign)
+    fixed = rewrite_assembly_copy("Use it right away without assembly.", "Yes")
+    assert "without assembly" not in fixed

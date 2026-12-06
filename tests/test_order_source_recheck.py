@@ -349,6 +349,73 @@ def test_arttoy_skips_furniture_measurement_checks(recheck, db_conn, monkeypatch
     assert not any(i["type"] == "measurement_drift" for i in issues)
 
 
+def test_recheck_blocks_n710p293309c_faucet_assembly_and_item_depth_defects(recheck, db_conn, monkeypatch):
+    monkeypatch.setattr(recheck, "resolve_qc_profile", lambda explicit=None: "furniture")
+    db_conn.execute(
+        "INSERT INTO collected_products (sku, title, description, attributes, specs, listing_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            "N710P293309C",
+            '24" Bathroom Vanity with Ceramic Sink',
+            '<p>4" Centerset faucet will fit (faucet not include). Assembly Required: Yes.</p>',
+            json.dumps(
+                {
+                    "Assembled Length (in.)": "24.0",
+                    "Assembled Width (in.)": "18.1",
+                    "Assembled Height (in.)": "34.0",
+                    "Product Weight (lbs.)": "83.78",
+                    "Assembly Required": "Yes",
+                }
+            ),
+            json.dumps({"Faucet Mount": '4" Centerset'}),
+            "366689594999",
+        ),
+    )
+    db_conn.commit()
+
+    broken_ebay = FakeEbayClient(
+        product={
+            "title": '24" Bathroom Vanity with Ceramic Sink',
+            "description": (
+                "<div>Pre-drilled top: no separate faucet cutouts needed. "
+                "Easy to follow setup with no assembly headaches or compromises on finish or function.</div>"
+            ),
+            "aspects": {
+                "Item Length": ["24.0 in"],
+                "Item Width": ["18.1 in"],
+                "Item Height": ["34.0 in"],
+                "Item Depth": ["24.0 in"],
+                "Item Weight": ["83.78 lbs"],
+                "Assembly Required": ["Yes"],
+            },
+        }
+    )
+    issues = recheck.check_sku_against_fresh_source(db_conn, broken_ebay, "N710P293309C")
+    issue_types = {i["type"] for i in issues}
+    assert "claim_faucet_cutout_contradiction" in issue_types
+    assert "claim_assembly_contradiction" in issue_types
+    assert any(i["type"] == "measurement_drift" and "Item Depth" in i["detail"] for i in issues)
+
+    clean_ebay = FakeEbayClient(
+        product={
+            "title": '24" Bathroom Vanity with Ceramic Sink',
+            "description": (
+                '<div>Pre-drilled for a 4" centerset faucet (faucet not included). '
+                "Assembly required with included hardware and manual.</div>"
+            ),
+            "aspects": {
+                "Item Length": ["24.0 in"],
+                "Item Width": ["18.1 in"],
+                "Item Height": ["34.0 in"],
+                "Item Depth": ["18.1 in"],
+                "Item Weight": ["83.78 lbs"],
+                "Assembly Required": ["Yes"],
+            },
+        }
+    )
+    assert recheck.check_sku_against_fresh_source(db_conn, clean_ebay, "N710P293309C") == []
+
+
 def test_branded_email_subject_includes_store_name(recheck, monkeypatch):
     from src.utils import store_profile as sp
     from src.utils.store_profile import StoreProfile

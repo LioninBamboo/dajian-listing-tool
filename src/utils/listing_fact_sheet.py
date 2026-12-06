@@ -18,7 +18,11 @@ import os
 import re
 from typing import Any, Mapping
 
-from src.utils.dimension_helpers import normalize_dimension_orientation
+from src.utils.dimension_helpers import (
+    extract_explicit_source_depth,
+    normalize_dimension_orientation,
+    validate_item_depth,
+)
 
 FACT_SHEET_VERSION = 4
 FACT_SHEET_RULESET_VERSION = "fact-sheet-rules-v2"
@@ -46,7 +50,7 @@ _STOPWORDS = {
     "high", "quality", "premium", "durable", "new", "style", "design",
 }
 
-_DIMENSION_TOLERANCE = {"length": 1.0, "width": 1.0, "height": 1.0, "weight": 2.0}
+_DIMENSION_TOLERANCE = {"length": 1.0, "width": 1.0, "height": 1.0, "depth": 1.0, "weight": 2.0}
 
 # Claims that mean the same thing but share no tokens. When a live claim
 # matches a group, it is supported if the source sheet matches the same group.
@@ -263,15 +267,15 @@ JSON schema:
   "counts": {"lowercase noun": integer, "e.g. doors": 2, "poles": 8},
   "capacity": "person/seat capacity claim like \\"8 person\\" or null",
   "certifications": ["lowercase certification claims, e.g. \\"tsa approved\\", \\"ul listed\\""],
-  "dimensions": {"length": number or null, "width": number or null, "height": number or null, "weight": number or null}
+  "dimensions": {"length": number or null, "width": number or null, "height": number or null, "depth": number or null, "weight": number or null}
 }
 
 Rules:
 1. materials: every material named for the product or its parts, INCLUDING material words inside the TITLE (a "Canvas Bell Tent" title claims "canvas"; a "Solid Wood Desk" title claims "solid wood"). Fabric names (canvas, oxford, polyester, velvet), wood species, metals, leather types, and plastics are all materials.
-2. features: functional capabilities only (not colors, not style words). INCLUDE usage-capability claims such as "4 season", "year-round use", "waterproof", "foldable".
+2. features: functional capabilities and key exclusion/cutout/assembly constraints only (not colors, not style words). INCLUDE usage-capability claims such as "4 season", "year-round use", "waterproof", "foldable", as well as explicit structural/inclusion constraints such as "no faucet cutouts", "faucet not included", or "requires assembly".
 3. counts: only explicit quantity claims like "2 doors", "8 poles", "3 tiers", "12 stakes". NEVER treat size/diameter as a count — "8-inch wheels" / "8\" casters" means diameter, not 8 wheels.
 4. capacity: only explicit occupancy/seating claims.
-5. dimensions: overall product dimensions in inches/lbs if stated.
+5. dimensions: overall product dimensions in inches/lbs if stated (use "depth" only for overall front-to-back depth, never seat/drawer/package depth).
 6. Output raw JSON only, no markdown fences.
 
 LISTING CONTENT:
@@ -420,7 +424,7 @@ def _normalize_sheet(raw: Mapping[str, Any]) -> dict:
 
     dimensions: dict[str, float | None] = {}
     raw_dims = raw.get("dimensions") if isinstance(raw.get("dimensions"), Mapping) else {}
-    for axis in ("length", "width", "height", "weight"):
+    for axis in ("length", "width", "height", "depth", "weight"):
         try:
             dimensions[axis] = float(raw_dims.get(axis)) if raw_dims.get(axis) is not None else None
         except (TypeError, ValueError):
@@ -1050,7 +1054,12 @@ def compare_fact_sheets(
         source_blob_parts.append(source["capacity"])
     source_blob_text = " | ".join(source_blob_parts)
 
+    from src.utils.claim_diff_engine import (
+        _check_assembly_contradictions,
+        find_faucet_cutout_contradictions,
+    )
     from src.utils.claim_source_coverage import source_supports_claim_phrase
+    from src.utils.listing_quality_gate import infer_source_assembly_required
 
     generic_terms = set(_GENERIC_MATERIAL_MEMBERS)
     for material in live["materials"]:
@@ -1086,6 +1095,23 @@ def compare_fact_sheets(
             )
 
     for feature in live["features"]:
+        faucet_hits = find_faucet_cutout_contradictions(
+            {"source_text": source_text if source_text is not None else " ".join(source["features"])},
+            "",
+            feature,
+            {},
+        )
+        if faucet_hits:
+            for hit in faucet_hits:
+                violations.append(
+                    {
+                        "claim_type": hit.claim_type,
+                        "claim_text": feature,
+                        "severity": hit.severity,
+                        "source_evidence": hit.source_evidence,
+                    }
+                )
+            continue
         if is_subjective_feature(feature):
             continue
         # Owner 2026-11-02: a GIGA paraphrase is supported. Feature support
@@ -1236,7 +1262,8 @@ def compare_fact_sheets(
                 }
             )
 
-    for axis, tolerance in _DIMENSION_TOLERANCE.items():
+    for axis in ("length", "width", "height", "weight"):
+        tolerance = _DIMENSION_TOLERANCE[axis]
         live_value = live["dimensions"].get(axis)
         source_value = source["dimensions"].get(axis)
         if live_value is not None and source_value is not None and abs(live_value - source_value) > tolerance:
@@ -1248,6 +1275,59 @@ def compare_fact_sheets(
                     "source_evidence": str(source_value),
                 }
             )
+
+    depth_error = validate_item_depth(
+        live["dimensions"].get("depth"),
+        source_length=source["dimensions"].get("length"),
+        source_width=source["dimensions"].get("width"),
+        source_height=source["dimensions"].get("height"),
+        live_length=live["dimensions"].get("length"),
+        live_width=live["dimensions"].get("width"),
+        live_height=live["dimensions"].get("height"),
+        explicit_source_depth=source["dimensions"].get("depth"),
+        tolerance=_DIMENSION_TOLERANCE["depth"],
+    )
+    if depth_error:
+        violations.append(
+            {
+                "claim_type": "semantic_dimension",
+                "claim_text": f"depth: {depth_error}",
+                "severity": "CRITICAL",
+                "source_evidence": str(
+                    source["dimensions"].get("depth")
+                    or source["dimensions"].get("width")
+                    or "NOT_FOUND"
+                ),
+            }
+        )
+
+    if live_text is not None or source_text is not None:
+        raw_source_text = source_text or ""
+        raw_live_text = live_text or ""
+        for hit in find_faucet_cutout_contradictions({"source_text": raw_source_text}, "", raw_live_text, {}):
+            violations.append(
+                {
+                    "claim_type": hit.claim_type,
+                    "claim_text": hit.claim_text,
+                    "severity": hit.severity,
+                    "source_evidence": hit.source_evidence,
+                }
+            )
+        if raw_source_text and infer_source_assembly_required(source_description=raw_source_text) == "Yes":
+            for hit in _check_assembly_contradictions(
+                {"source_text": raw_source_text, "expected_assembly": "Yes"},
+                "",
+                raw_live_text,
+                {},
+            ):
+                violations.append(
+                    {
+                        "claim_type": hit.claim_type,
+                        "claim_text": hit.claim_text,
+                        "severity": hit.severity,
+                        "source_evidence": hit.source_evidence,
+                    }
+                )
 
     # One claim can land in two buckets (e.g. "ul certified" as feature AND
     # certification) — keep the most severe report per claim text.
@@ -1350,12 +1430,14 @@ def _explicit_fact_sheet_dimensions(
         "length": r"\bitem\s+length\b",
         "width": r"\bitem\s+width\b",
         "height": r"\bitem\s+height\b",
+        "depth": r"\bitem\s+depth\b",
         "weight": r"\bitem\s+weight\b",
     }
     source_patterns = {
         "length": r"\b(?:assembled|overall|product)\s+length\b",
         "width": r"\b(?:assembled|overall|product)\s+width\b",
         "height": r"\b(?:assembled|overall|product)\s+height\b",
+        "depth": r"\b(?:assembled|overall|product)\s+depth\b",
         "weight": r"\bproduct\s+weight\b",
     }
     item_values: dict[str, float] = {}
@@ -1363,6 +1445,12 @@ def _explicit_fact_sheet_dimensions(
     for key, raw in _structured_entries(structured):
         key_text = str(key)
         if re.search(r"\b(package|shipping|carton|box)\b", key_text, re.IGNORECASE):
+            continue
+        if re.search(r"\bdepth\b", key_text, re.IGNORECASE) and re.search(
+            r"\b(seat|inner|interior|inside|drawer|shelf|cushion|sink|basin|bowl)\b",
+            key_text,
+            re.IGNORECASE,
+        ):
             continue
         axis = next(
             (
@@ -1560,6 +1648,19 @@ def check_fact_sheet_violations(
 
     if not source_sheet or not live_sheet:
         return {"status": "unavailable", "violations": [], "source_fingerprint": source_fingerprint, "candidate_fingerprint": candidate_fingerprint}
+
+    if not (source_sheet.get("dimensions") or {}).get("depth"):
+        explicit_src_depth = extract_explicit_source_depth(
+            source_attributes_for_fact_sheet,
+            source_specs_for_fact_sheet,
+            source_title_for_fact_sheet,
+            source_description_for_fact_sheet,
+        )
+        if explicit_src_depth is not None:
+            source_sheet = dict(source_sheet)
+            dims = dict(source_sheet.get("dimensions") or {})
+            dims["depth"] = explicit_src_depth
+            source_sheet["dimensions"] = dims
 
     _strip_fs = lambda h: re.sub(r"<[^>]+>", " ", str(h or ""))
     source_txt = " ".join([source_title_for_fact_sheet or "", _strip_fs(source_description_for_fact_sheet),
