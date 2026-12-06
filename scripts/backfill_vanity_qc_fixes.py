@@ -131,8 +131,11 @@ def plan_fix(sku, status, listing_id, source, title, descriptions, aspects, only
                 if n:
                     new_desc[name] = text.replace(find, repl)
                     changes.append(f"{name}: {find!r} -> {repl!r} (x{n})")
-                elif name == primary:
+                elif name == primary and repl and repl in text:
+                    pass  # already applied
+                elif name == primary and repl:
                     problems.append(f"{name}: text not found: {find!r}")
+                # Absent text for a pure deletion is already applied.
 
     if only in ("depth", "all") and sku not in DEPTH_EXCLUDED and "Item Depth" in new_aspects:
         row = (sku, status, listing_id, source["source_title"], source["source_description"],

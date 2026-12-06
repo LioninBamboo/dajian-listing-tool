@@ -143,3 +143,10 @@ def test_dry_run_writes_nothing(monkeypatch, tmp_path):
     assert rec["result"] == "DRY_OK"
     assert fake.inventory_puts == []
     assert not (tmp_path / "bk").exists()
+
+
+def test_plan_fix_is_idempotent_after_apply():
+    first = bf.plan_fix("N710P190503F", "READY", "", SOURCE, "Vanity", {"description": LIVE_DESC}, ASPECTS, "all")
+    again = bf.plan_fix("N710P190503F", "READY", "", SOURCE, "Vanity",
+                        first["new_descriptions"], first["new_aspects"], "all")
+    assert again["changes"] == [] and again["problems"] == []
