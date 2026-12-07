@@ -307,6 +307,18 @@ def _main_scheduled_ad_create_blocked() -> bool:
         return True
 
 
+def _main_scheduled_ad_restore_blocked() -> bool:
+    """Main-only gate for ad_restore (base-rate enroll, no bid raises).
+
+    Unblocked by ``scheduler_enable_ad_restore`` or the promote flag.
+    Unreadable profile fails closed like ``_main_scheduled_ad_create_blocked``.
+    """
+    try:
+        return bool(get_store_profile().scheduled_ad_restore_blocked)
+    except Exception:
+        return True
+
+
 _UNREADABLE_OPS_WARNED = False
 
 
@@ -2565,9 +2577,10 @@ def task_ad_restore():
     if _task_succeeded_today('ad_restore'):
         logger.info("↪ 跳过广告恢复审计: 今日已成功执行")
         return True, 'Skipped (already succeeded today)'
-    if _main_scheduled_ad_create_blocked():
+    if _main_scheduled_ad_restore_blocked():
         logger.info(
-            "↪ 跳过广告恢复审计: 主店 AquaVerve 且 scheduler_enable_cro_promote 未开启"
+            "↪ 跳过广告恢复审计: 主店 AquaVerve 且 scheduler_enable_ad_restore / "
+            "scheduler_enable_cro_promote 均未开启"
         )
         update_health('ad_restore', 'skipped', MAIN_AD_CREATE_SKIP_MESSAGE)
         return True, MAIN_AD_CREATE_SKIP_MESSAGE
@@ -3091,7 +3104,7 @@ def _setup_schedule_full():
     # 10:10 — MI 机会自动刊登 (READY 草稿 → eBay); 默认 dry-run, 需 env 开关才真发布
     schedule.every().day.at("10:10").do(task_auto_publish).tag('daily', 'auto_publish')
 
-    # 09:40 — 广告恢复 (create_ad_safe). 主店 AquaVerve 默认跳过
+    # 09:40 — 广告恢复 (create_ad_safe). 主店 AquaVerve 需 scheduler_enable_ad_restore 或 cro_promote
     schedule.every().day.at("09:40").do(task_ad_restore).tag('daily', 'ad_restore')
     # S25: 周一 11:00 给运营发死链下架候选 (magic-link 人工确认)
     schedule.every().monday.at("11:00").do(task_cro_delist_email).tag('weekly', 'cro_delist_email')
@@ -3184,7 +3197,7 @@ def _setup_schedule_full():
     logger.info("  10:05  MI 流水线自检 (F32 — 异常发邮件)")
     logger.info(
         "  09:40  广告恢复审计 (主店 AquaVerve 默认跳过; "
-        "scheduler_enable_cro_promote 才 ad_restore_audit --apply)"
+        "scheduler_enable_ad_restore 或 cro_promote 才 ad_restore_audit --apply)"
     )
     logger.info(
         "  周二 10:00  分级 Bid 优化 (batch_smart_bid --apply --email"

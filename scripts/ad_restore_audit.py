@@ -155,6 +155,18 @@ def fetch_live_listing_state(oauth, sku: str,
             f"https://api.ebay.com/sell/inventory/v1/offer?sku={sku}",
             headers=headers, timeout=30, verify=False,
         )
+        if r.status_code == 404 and trading is not None and expected_listing_id:
+            # 404 (errorId 25713 "This Offer is not available") = SKU 不在
+            # Inventory API 里: Trading 刊登的 listing (AquaRides 全店) 就是这样.
+            # 2026-12-07: 之前直接判 error, 24 条 Trading listing 永远挂不上广告.
+            trading_state = _trading_live_state(trading, str(expected_listing_id))
+            if trading_state:
+                return trading_state
+            return {
+                'state': 'not_live',
+                'reason': f'offer API 404 且 Trading GetItem 非 Active (listing={expected_listing_id})',
+                'live_listing_ids': [],
+            }
         if r.status_code != 200:
             return {'state': 'error', 'reason': f'offer API HTTP {r.status_code}'}
 
