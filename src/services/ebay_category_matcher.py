@@ -16,6 +16,7 @@ from src.utils.product_context_signals import (
     first_product_noun,
     has_any_phrase,
     has_phrase,
+    head_clause,
     is_camping_kitchen_title,
     mentions_cooler_product,
     outdoor_context,
@@ -1546,6 +1547,13 @@ class EbayCategoryMatcher:
                 marker in title_lower for marker in statuary_markers
             ):
                 allowed_garden_stool_categories.add("29511")
+            head_for_table = head_clause(title_lower)
+            if (
+                not title_has_mixed_indoor_outdoor(head_for_table)
+                and any(kw in head_for_table for kw in ("outdoor", "patio", "garden"))
+                and any(kw in head_for_table for kw in ("side table", "end table", "accent table"))
+            ):
+                allowed_garden_stool_categories.add("112590")
             if cid not in allowed_garden_stool_categories:
                 return False
 
@@ -1649,6 +1657,13 @@ class EbayCategoryMatcher:
             allowed_plant_stand_categories = set(plant_stand_categories)
             if any(marker in title_lower for marker in arbor_markers):
                 allowed_plant_stand_categories.update(arbor_categories)
+            head_for_table = head_clause(title_lower)
+            if (
+                not title_has_mixed_indoor_outdoor(head_for_table)
+                and any(kw in head_for_table for kw in ("outdoor", "patio", "garden"))
+                and any(kw in head_for_table for kw in ("side table", "end table", "accent table"))
+            ):
+                allowed_plant_stand_categories.add("112590")
             if cid not in allowed_plant_stand_categories:
                 return False
 
@@ -1657,13 +1672,21 @@ class EbayCategoryMatcher:
             for kw in ("dump cart", "wheelbarrow", "tow behind", "hauling", "cart trailer", "garden cart")
         ) or (
             re.search(r"\bwagon\b", title_lower) is not None
-            and "wagon wheel" not in title_lower
+            and not any(
+                p in title_lower
+                for p in ("wagon wheel", "wagon planter", "wagon flower", "flower planter", "planter box")
+            )
         ):
             if cid not in cart_categories:
                 return False
 
         if any(kw in title_lower for kw in statuary_markers) and not any(marker in title_lower for marker in fountain_markers):
-            if cid not in decor_categories and cid not in plant_stand_categories:
+            head_for_table = head_clause(title_lower)
+            outdoor_side_table_head = any(
+                kw in head_for_table
+                for kw in ("outdoor side table", "patio side table", "outdoor end table", "patio end table")
+            )
+            if cid not in decor_categories and cid not in plant_stand_categories and not (cid == "112590" and outdoor_side_table_head):
                 return False
 
         if any(kw in title_lower for kw in tent_keywords):
@@ -1765,7 +1788,16 @@ class EbayCategoryMatcher:
                 if cid not in patio_furniture_set_categories:
                     return False
                 return True
-            if cid != "38204":
+            head_for_table = head_clause(title_lower)
+            outdoor_side_table_head = any(
+                kw in head_for_table
+                for kw in ("outdoor side table", "patio side table", "outdoor end table", "patio end table")
+            ) or (
+                not title_has_mixed_indoor_outdoor(head_for_table)
+                and any(kw in head_for_table for kw in ("outdoor", "patio", "garden"))
+                and any(kw in head_for_table for kw in ("side table", "end table", "accent table"))
+            )
+            if cid != "38204" and not (cid == "112590" and outdoor_side_table_head):
                 return False
 
         if any(kw in title_lower for kw in ("dining table", "farm table", "rectangular dining")):
@@ -1903,20 +1935,51 @@ class EbayCategoryMatcher:
             return None, None
         if title_is_chair_accessory(title_lower) and has_any_phrase(title_lower, ("chair", "chairs")):
             return None, None
-        if title_has_mixed_indoor_outdoor(title_lower):
-            return None, None
-        if any(
-            kw in title_lower
-            for kw in (
-                "patio furniture set",
-                "patio set",
-                "patio conversation",
-                "outdoor conversation set",
-                "outdoor furniture set",
-                "outdoor sectional",
-            )
-        ):
+        head_lower = head_clause(title_lower)
+        _set_or_seating_markers = (
+            "patio furniture set",
+            "patio set",
+            "patio conversation",
+            "outdoor conversation set",
+            "outdoor furniture set",
+            "outdoor sectional",
+            "dining set",
+            "dining table set",
+        )
+        if any(kw in title_lower for kw in _set_or_seating_markers[:6]) and not title_has_mixed_indoor_outdoor(title_lower):
             return "139849", "Patio & Garden Furniture Sets"
+        if (
+            any(
+                kw in head_lower
+                for kw in ("outdoor side table", "patio side table", "outdoor end table", "patio end table")
+            )
+            or (
+                not title_has_mixed_indoor_outdoor(head_lower)
+                and any(kw in head_lower for kw in ("outdoor", "patio", "garden"))
+                and any(kw in head_lower for kw in ("side table", "end table", "accent table"))
+            )
+        ) and not any(kw in title_lower for kw in _set_or_seating_markers + ("chair",)):
+            return "112590", "Patio & Garden Tables"
+        if title_has_mixed_indoor_outdoor(title_lower):
+            if (
+                any(
+                    kw in strip_mixed_indoor_outdoor(head_lower)
+                    for kw in ("side table", "end table", "accent table")
+                )
+                and not any(
+                    kw in title_lower
+                    for kw in _set_or_seating_markers
+                    + ("dining", "chair", "coffee table", "nesting table", "cocktail table")
+                )
+            ):
+                if any(
+                    kw in title_lower
+                    for kw in ("outdoor side table", "patio", "porch", "garden", "balcony")
+                ):
+                    return "112590", "Patio & Garden Tables"
+                self._last_keyword_was_generic = True
+                return "38204", "Tables"
+            return None, None
         if outdoor_title and "dining chair" in title_lower and title_allows_outdoor_chair_remap(title_lower):
             return "79682", "Patio Chairs"
         if outdoor_title and any(

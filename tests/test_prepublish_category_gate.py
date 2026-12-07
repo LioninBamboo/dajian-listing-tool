@@ -1024,3 +1024,44 @@ def test_bathroom_vanity_with_storage_cabinet_not_remapped_to_20487():
     assert matcher.canonicalize_category(title, "32878", "Vanities & Makeup Tables")[0] == "32878"
 
 
+def test_outdoor_side_tables_route_to_112590_despite_mixed_room_list_or_sofa_cue():
+    from src.services.ebay_category_matcher import EbayCategoryMatcher
+
+    matcher = object.__new__(EbayCategoryMatcher)
+    titles = [
+        '20.47"H Outdoor Side Table, Round Accent End Table, Modern Decorative Table for Living Room, Bedroom, Patio, Balcony, Indoor Outdoor Home Decor',
+        '19.09"H Indoor Outdoor Side Table, Round Accent End Table with Sculptural Hourglass Design,Modern Decorative Stand for Living Room, Bedroom, Porch, Garden.',
+        '18.31"H Concrete Outdoor Side Table / Modern Round Patio Side Table & Decorative Garden Stool; Also Suitable as Home Decor for Living Rooms, Bedrooms, or Patios.',
+        '18.5"H Outdoor Side Table, Magnesium Oxide Drum Accent Table, Stone Look End Table for Living Room, Bedroom, Patio, Porch, Garden, Modern Plant Stand',
+        '28.3" Outdoor Round Side Table, Drum Accent Coffee Table, MgO Patio Side Table, Modern Natural Style End Table for Patio, Balcony, Garden, Indoor & Outdoor',
+        '19.09"H Outdoor Side Table, featuring a faux marble finish and a sculptural base design; a modern-style small table suitable for the living room, garden, or beside the sofa.',
+        '19.69"H Modern Round Side Table, Marble-Look Finish with Vertical Fluted Texture, Outdoor Accent Table for Living Room, Bedroom and Sofa Side, Elegant Small End Table',
+    ]
+    for title in titles:
+        cid, name = matcher._fallback_category(title)
+        canon_id, canon_name = matcher.canonicalize_category(title, cid, name)
+        assert canon_id == "112590"
+        assert matcher.is_category_plausible_for_text(title, canon_id, canon_name) is True
+
+
+def test_wagon_planter_and_compound_outdoor_side_tables_resolve_cleanly():
+    from src.services.ebay_category_matcher import EbayCategoryMatcher
+
+    matcher = object.__new__(EbayCategoryMatcher)
+    planter = "Wooden Wagon Planter Box, Mobile Garden Planter with 3 Wheels"
+    cid, name = matcher._fallback_category(planter)
+    canon_id, canon_name = matcher.canonicalize_category(planter, cid, name)
+    assert canon_id == "20518"
+    assert matcher.is_category_plausible_for_text(planter, canon_id, canon_name) is True
+
+    compound_tables = [
+        '19.69"H Outdoor side table / indoor-outdoor concrete patio coffee table; round, weather-resistant.',
+        '18.5" H Outdoor Side Table, Rounded Stone-Style Outdoor Side Table, Indoor & Outdoor Garden Decor Accent Stool, Textured Patio Decor Table for Porch, Balcony, Patio & Living Room',
+    ]
+    for title in compound_tables:
+        cid, name = matcher._fallback_category(title)
+        canon_id, canon_name = matcher.canonicalize_category(title, cid, name)
+        assert canon_id == "112590"
+        assert matcher.is_category_plausible_for_text(title, canon_id, canon_name) is True
+
+
