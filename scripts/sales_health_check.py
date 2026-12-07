@@ -62,6 +62,27 @@ def should_auto_restock_zero_listing(sku: str) -> bool:
     """Ghost-OOS recovery may restock qty=0 listings unless a restock hold is active."""
     return not is_restock_held(sku)
 
+
+def buyer_purchasable_skip_reason(listing_id, *, checker=None) -> str | None:
+    """Reason to skip a ghost-OOS restore because buyers can already purchase.
+
+    A Sell-side qty=0 / OUT_OF_STOCK reading can be stale (2026-12-06 survey).
+    Only an explicit ``purchasable is True`` skips the restore write; ``False``
+    and ``None`` (undetermined) keep the existing restore behaviour.
+    """
+    if not listing_id:
+        return None
+    if checker is None:
+        from src.services.buyer_purchasability import is_buyer_purchasable as checker
+    try:
+        result = checker(str(listing_id))
+    except Exception:  # the helper never raises; injected checkers might
+        return None
+    if getattr(result, "purchasable", None) is not True:
+        return None
+    qty = getattr(result, "quantity", None)
+    return f"{result.source} 显示买家可买 ({result.status or 'ACTIVE'}, qty={qty})"
+
 warnings.filterwarnings('ignore')
 
 logging.basicConfig(
@@ -1306,6 +1327,7 @@ class SalesHealthChecker:
 
         supplier_oos_skus = []
         restocked_items = []
+        buyer_purchasable_skus = []
         for sku in qty_zero:
             try:
                 # 先检查 eBay offer 状态 — 如果已结束/下架则跳过，不自动恢复
@@ -1396,6 +1418,11 @@ class SalesHealthChecker:
                             f"准备 Relist 数量 {target_qty}"
                         )
                     else:
+                        skip_reason = buyer_purchasable_skip_reason(listing_ids.get(sku))
+                        if skip_reason:
+                            log.info(f"  {sku}: Sell 侧 qty=0 但{skip_reason}，不写入恢复")
+                            buyer_purchasable_skus.append(sku)
+                            continue
                         target_qty = normalize_ebay_listing_quantity(available_quantity or 1)
                         log.warning(f"  {sku}: eBay qty=0 但大建有货! (offer={offer_status})")
                     if auto_fix:
@@ -1430,6 +1457,8 @@ class SalesHealthChecker:
         self.quantity_audit["supplier_oos_count"] = len(supplier_oos_skus)
         self.quantity_audit["supplier_oos_skus"] = supplier_oos_skus
         self.quantity_audit["restocked_items"] = restocked_items
+        # Stale Sell-side zero: buyers can already purchase, no restore written.
+        self.quantity_audit["buyer_purchasable_skus"] = buyer_purchasable_skus
 
         if self.results['qty_zero_restocked']:
             log.warning(f"⚠️ 发现 {len(self.results['qty_zero_restocked'])} 个幽灵下架产品")
