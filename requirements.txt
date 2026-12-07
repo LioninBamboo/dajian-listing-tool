@@ -8,6 +8,9 @@ pysocks>=1.7.1
 httpx[socks]>=0.28.0
 sqlalchemy>=2.0.25
 schedule>=1.2.0
+# Charts on the Streamlit market-intelligence / competition pages; their tests
+# import it, so sub-store venvs without it fail test_market_intelligence_scoring.
+plotly>=6.0.0
 pyyaml>=6.0  # store_profile loader + config/*.yaml; must fail loud if absent
 
 # FastAPI collect server (extension posts to /api/collect). Missing this is why
