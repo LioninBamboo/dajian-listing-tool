@@ -150,6 +150,12 @@ class StoreProfile:
     # Flip in store_profile.local.yaml only. Manual CLI remains available.
     # bid_rollback and ad removal stay on.
     scheduler_enable_cro_promote: bool = False
+    # Opt-in scheduled ad_restore on Main AquaVerve without bid raises.
+    # ad_restore only enrolls unpromoted live listings at the base 5% rate via
+    # create_ad_safe (margin + blacklist guards). It never raises a bid, so it
+    # does not need scheduler_enable_cro_promote. Default False keeps the
+    # PR #49 behaviour; ads_enroll and queued promote stay on the promote flag.
+    scheduler_enable_ad_restore: bool = False
     # Opt-in eBay End / Relist / revive. Default / absent = False:
     # scripts/cro_relist_lifecycle.py --execute refuses (non-zero, no eBay).
     # --detect / --evaluate stay local-only. Flip in store_profile.local.yaml only.
@@ -256,6 +262,18 @@ class StoreProfile:
         if self.brand_name != "AquaVerve":
             return False
         return not bool(self.scheduler_enable_cro_promote)
+
+    @property
+    def scheduled_ad_restore_blocked(self) -> bool:
+        """Block the scheduled ad_restore job only on Main AquaVerve.
+
+        Either ``scheduler_enable_ad_restore`` (base-rate enroll only) or
+        ``scheduler_enable_cro_promote`` unblocks it. Other brands are never
+        blocked here (same as ``scheduled_ad_create_blocked``).
+        """
+        if not self.scheduled_ad_create_blocked:
+            return False
+        return not bool(self.scheduler_enable_ad_restore)
 
     @property
     def cro_relist_scheduler_enabled(self) -> bool:
@@ -374,6 +392,7 @@ _SECTION_FIELD_MAP = {
         "scheduler_enable_qc_autofix",
         "scheduler_enable_ads",
         "scheduler_enable_cro_promote",
+        "scheduler_enable_ad_restore",
         "scheduler_enable_cro_relist",
         "scheduler_allowed_jobs",
         "scheduler_ops_daily_time",
@@ -404,6 +423,7 @@ _BOOL_FIELDS = {
     "scheduler_enable_qc_autofix",
     "scheduler_enable_ads",
     "scheduler_enable_cro_promote",
+    "scheduler_enable_ad_restore",
     "scheduler_enable_cro_relist",
 }
 _TUPLE_FIELDS = {"banned_terms", "scheduler_allowed_jobs"}
