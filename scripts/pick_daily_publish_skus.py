@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Select clean, in-stock READY SKUs for GrovePop daily automated publishing."""
+"""Select clean, in-stock READY SKUs for daily automated publishing."""
 
 from __future__ import annotations
 
@@ -21,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 load_dotenv(PROJECT_ROOT / ".env")
 
 from src.clients.dajian_client import DaJianClient, extract_available_inventory_quantity  # noqa: E402
+from src.services.auto_technical_prompt import resolve_effective_listing_profile  # noqa: E402
 from src.utils.category_decision import _category_index, prepublish_category_check  # noqa: E402
 from src.utils.copy_skip_gate import seller_is_blacklisted  # noqa: E402
 from src.utils.store_profile import get_store_profile  # noqa: E402
@@ -72,6 +72,7 @@ def _verify_and_sync_live_stock(
         }
         for sku, db_stock in chunk:
             if sku not in inv_map:
+                # Avoid false-dropping when an API chunk omits an item; batch_publish verifies individually.
                 picked.append(sku)
             else:
                 live_qty = inv_map[sku]
@@ -97,7 +98,12 @@ _ERROR_TS_RE = re.compile(r"^\[ERROR\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})"
 
 
 def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool]:
-    """Return ``(priority_tier, in_cooldown)`` from trailing publish ``[ERROR ...]`` logs."""
+    """Return ``(priority_tier, in_cooldown)`` from trailing publish ``[ERROR ...]`` logs.
+
+    Tier 0 = clean / re-analyzed READY (0 trailing errors);
+    Tier 1 = 1 recent non-fee error (tried after clean Tier 0 items);
+    Cooldown = >=2 consecutive errors or ``fee_preview_unavailable`` within 72h.
+    """
     try:
         logs = json.loads(raw_logs) if isinstance(raw_logs, str) else list(raw_logs or [])
     except Exception:
@@ -139,16 +145,17 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
 
 def pick_skus(
     *,
-    limit: int = 10,
+    limit: int = 5,
     min_stock: int = 5,
+    mode: str = "all",
     check_live_stock: bool = True,
     include_cooldown: bool = False,
 ) -> list[str]:
-    """Return up to ``limit`` newest READY SKUs passing GrovePop fee, category & live stock gates."""
+    """Return up to ``limit`` highest-stock READY SKUs passing fee, category & live stock gates."""
     db_path = PROJECT_ROOT / "ebay_collection.db"
     blacklist_ids = _load_high_fee_ids(PROJECT_ROOT / "data" / "config" / "high_fee_category_blacklist.json")
     flat = _category_index(None)
-    store = get_store_profile()
+    base_profile = get_store_profile()
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
 
     conn = sqlite3.connect(str(db_path), timeout=30)
@@ -156,7 +163,7 @@ def pick_skus(
     try:
         rows = conn.execute(
             """
-            SELECT sku, title, stock, attributes, description, optimization, logs
+            SELECT sku, title, stock, attributes, specs, description, optimization, logs
             FROM collected_products
             WHERE status IN ('READY', 'READY_TO_PUBLISH')
               AND COALESCE(stock, 0) >= ?
@@ -175,22 +182,39 @@ def pick_skus(
                 continue
             opt = json.loads(row["optimization"] or "{}") if isinstance(row["optimization"], str) else (row["optimization"] or {})
             attrs = json.loads(row["attributes"] or "{}") if isinstance(row["attributes"], str) else (row["attributes"] or {})
+            specs = json.loads(row["specs"] or "{}") if isinstance(row["specs"], str) else (row["specs"] or {})
             cid = str(opt.get("categoryId") or "").strip()
             cname = str(opt.get("categoryName") or "").strip()
             if not cid or cid in blacklist_ids:
                 continue
+            title = opt.get("title") or row["title"] or ""
+            desc = row["description"] or ""
             verdict = prepublish_category_check(
                 sku=sku,
                 category_id=cid,
                 category_name=cname,
-                title=opt.get("title") or row["title"] or "",
+                title=title,
                 attributes=attrs,
-                description=row["description"] or "",
-                store=store,
+                description=desc,
+                store="Main",
                 index=flat,
             )
-            if verdict.ok:
-                tiered_eligible.append((tier, idx, sku, int(row["stock"] or 0)))
+            if not verdict.ok:
+                continue
+            if mode != "all":
+                eff = resolve_effective_listing_profile(
+                    base_profile,
+                    title=title,
+                    description=desc,
+                    attributes=attrs,
+                    specs=specs,
+                )
+                is_tool = eff is not base_profile
+                if mode == "tool" and not is_tool:
+                    continue
+                if mode == "furniture" and is_tool:
+                    continue
+            tiered_eligible.append((tier, idx, sku, int(row["stock"] or 0)))
 
         tiered_eligible.sort(key=lambda item: (item[0], item[1]))
         eligible = [(sku, stock) for _tier, _idx, sku, stock in tiered_eligible]
@@ -203,15 +227,17 @@ def pick_skus(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Pick clean GrovePop READY SKUs for daily batch publish")
-    parser.add_argument("--limit", type=int, default=10)
+    parser = argparse.ArgumentParser(description="Pick top clean READY SKUs for daily batch publish")
+    parser.add_argument("--limit", type=int, default=5)
     parser.add_argument("--min-stock", type=int, default=5)
+    parser.add_argument("--mode", choices=("all", "furniture", "tool"), default="all")
     parser.add_argument("--skip-live-stock", action="store_true")
     parser.add_argument("--include-cooldown", action="store_true")
     args = parser.parse_args()
     skus = pick_skus(
         limit=args.limit,
         min_stock=args.min_stock,
+        mode=args.mode,
         check_live_stock=not args.skip_live_stock,
         include_cooldown=args.include_cooldown,
     )
