@@ -31,6 +31,29 @@ from src.utils.claim_diff_engine import build_source_constraints  # noqa: E402
 from src.utils.dimension_helpers import validate_optional_item_depth_aspect  # noqa: E402
 
 
+def status_transition(before, now, listing_id, qty, *, checker=None) -> tuple[list, list]:
+    """(issues, notes) for an offer listingStatus change across the backfill.
+
+    ACTIVE -> OUT_OF_STOCK is only an issue when the buyer view does not
+    confirm the listing is still purchasable (the Sell flag can be stale).
+    """
+    issues, notes = [], []
+    if before == "ACTIVE" and now != "ACTIVE":
+        if now == "OUT_OF_STOCK":
+            if checker is None:
+                from src.services.buyer_purchasability import is_buyer_purchasable as checker
+            r = checker(str(listing_id or ""))
+            if r.purchasable is True:
+                notes.append(f"status ACTIVE -> OUT_OF_STOCK but {r.source} says purchasable "
+                             f"({r.status}, qty {r.quantity})")
+                return issues, notes
+        issues.append(f"status ACTIVE -> {now}")
+    elif before != now:
+        # e.g. stale OUT_OF_STOCK with quantity > 0 refreshed by publish.
+        notes.append(f"status {before} -> {now} (qty {qty})")
+    return issues, notes
+
+
 def main(backup_dir: str) -> int:
     from src.clients.real_ebay_client import create_real_ebay_client
     from src.services.live_listing_writes import _fetch_live_listing_context
@@ -51,12 +74,8 @@ def main(backup_dir: str) -> int:
             issues.append(f"listing {lid(o_off)} -> {lid(off)}")
         before_status = (o_off.get("listing") or {}).get("listingStatus")
         now_status = (off.get("listing") or {}).get("listingStatus")
-        notes = []
-        if before_status == "ACTIVE" and now_status != "ACTIVE":
-            issues.append(f"status ACTIVE -> {now_status}")
-        elif before_status != now_status:
-            # e.g. stale OUT_OF_STOCK with quantity > 0 refreshed by publish.
-            notes.append(f"status {before_status} -> {now_status} (qty {off.get('availableQuantity')})")
+        s_issues, notes = status_transition(before_status, now_status, lid(off), off.get("availableQuantity"))
+        issues.extend(s_issues)
         for key in ("pricingSummary", "availableQuantity", "categoryId"):
             if json.dumps(o_off.get(key), sort_keys=True) != json.dumps(off.get(key), sort_keys=True):
                 issues.append(f"{key} changed")

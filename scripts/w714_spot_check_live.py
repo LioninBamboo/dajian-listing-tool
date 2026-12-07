@@ -40,6 +40,24 @@ def published_w714_skus() -> list[str]:
         db.close()
 
 
+def classify_listing_status(status, listing_id, *, checker=None) -> tuple[str | None, str | None]:
+    """(issue, note) for the offer's listingStatus.
+
+    Sell ``OUT_OF_STOCK`` can be stale after a quantity restore, so it is only
+    an issue when the buyer view does not confirm the listing is purchasable.
+    """
+    if status != "OUT_OF_STOCK":
+        return None, None
+    if checker is None:
+        from src.services.buyer_purchasability import is_buyer_purchasable as checker
+    result = checker(str(listing_id or ""))
+    if result.purchasable is True:
+        return None, f"stale_oos_flag: {result.source} {result.status} qty={result.quantity}"
+    if result.purchasable is False:
+        return "listing_out_of_stock", None
+    return "listing_out_of_stock_unconfirmed", None
+
+
 def check_one(sku: str, token: str) -> dict:
     h = {
         "Authorization": f"Bearer {token}",
@@ -87,11 +105,12 @@ def check_one(sku: str, token: str) -> dict:
     listing = offer.get("listing") or {}
     row["listing_id"] = listing.get("listingId")
     row["listing_status"] = listing.get("listingStatus")
-    if listing.get("listingStatus") not in ("ACTIVE", None):
-        # OUT_OF_STOCK still published but flagged
-        if listing.get("listingStatus") == "OUT_OF_STOCK":
-            row["issues"].append("listing_out_of_stock")
-            row["ok"] = False
+    issue, note = classify_listing_status(listing.get("listingStatus"), row["listing_id"])
+    if issue:
+        row["issues"].append(issue)
+        row["ok"] = False
+    if note:
+        row["notes"] = [note]
 
     detail = requests.get(
         f"{base}/sell/inventory/v1/offer/{offer['offerId']}",
