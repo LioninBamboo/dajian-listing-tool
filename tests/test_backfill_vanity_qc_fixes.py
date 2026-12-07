@@ -150,3 +150,11 @@ def test_plan_fix_is_idempotent_after_apply():
     again = bf.plan_fix("N710P190503F", "READY", "", SOURCE, "Vanity",
                         first["new_descriptions"], first["new_aspects"], "all")
     assert again["changes"] == [] and again["problems"] == []
+
+
+def test_sanitize_inventory_payload_drops_invalid_weight():
+    zero = bf.sanitize_inventory_payload({"packageWeightAndSize": {"weight": {"value": 0.0, "unit": "POUND"}, "shippingIrregular": False}})
+    assert zero["packageWeightAndSize"] == {"shippingIrregular": False}
+    ok = bf.sanitize_inventory_payload({"packageWeightAndSize": {"weight": {"value": "52.914", "unit": "POUND"}}})
+    assert ok["packageWeightAndSize"]["weight"] == {"value": 52.91, "unit": "POUND"}
+    assert bf.sanitize_inventory_payload({"product": {}}) == {"product": {}}

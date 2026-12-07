@@ -230,6 +230,27 @@ def run_draft(conn, row, only, apply):
     return rec
 
 
+def sanitize_inventory_payload(payload: dict) -> dict:
+    """Drop package weight values eBay rejects on a replacement PUT (25709).
+
+    Same rule as live_listing_writes._put_inventory_product_only: a weight that
+    is not a number, <= 0 or > 2000 is removed; otherwise rounded to 2 places.
+    """
+    pkg = payload.get("packageWeightAndSize")
+    if not isinstance(pkg, dict) or not isinstance(pkg.get("weight"), dict):
+        return payload
+    weight = pkg["weight"]
+    try:
+        value = float(weight.get("value", 0))
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0 or value > 2000:
+        pkg.pop("weight", None)
+    else:
+        pkg["weight"] = {"value": round(value, 2), "unit": weight.get("unit", "POUND")}
+    return payload
+
+
 def run_live(conn, ebay, row, only, apply):
     from src.services.live_listing_writes import (
         _fetch_live_listing_context,
@@ -282,7 +303,9 @@ def run_live(conn, ebay, row, only, apply):
     offer_id = offer.get("offerId")
     wrote = False
     try:
-        payload = cs.replace_inventory_product_fields(inventory, description=new_inv_desc, aspects=plan["new_aspects"])
+        payload = sanitize_inventory_payload(
+            cs.replace_inventory_product_fields(inventory, description=new_inv_desc, aspects=plan["new_aspects"])
+        )
         resp = _put_inventory_snapshot(ebay, sku, payload)
         if getattr(resp, "status_code", 200) not in (200, 204):
             raise RuntimeError(f"inventory PUT {resp.status_code}: {getattr(resp, 'text', '')[:200]}")
