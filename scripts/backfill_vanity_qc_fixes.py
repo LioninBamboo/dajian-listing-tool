@@ -58,7 +58,11 @@ DEFAULT_DB = ROOT / "ebay_collection.db"
 TS = datetime.now().strftime("%Y%m%d_%H%M%S")
 BACKUP_DIR = ROOT / "logs" / "repair_backups" / f"vanity_qc_{TS}"
 
-# Reviewed rewrites (REVIEW.md sections A and B). (find, replace), case-sensitive,
+_SPEC_ROW_ASSEMBLY_NO = ('width:40%">Assembly Required</td><td style="padding:10px;border-bottom:1px solid #e0e0e0;'
+                         'color:#2d3436">No</td>')
+_SPEC_ROW_ASSEMBLY_YES = _SPEC_ROW_ASSEMBLY_NO.replace(">No</td>", ">Yes</td>")
+
+# Reviewed rewrites (REVIEW.md sections A, B and C). (find, replace), case-sensitive,
 # every occurrence is replaced; a find that is absent is reported, never guessed.
 CLAIM_FIXES: dict[str, list[tuple[str, str]]] = {
     # A. faucet
@@ -85,6 +89,15 @@ CLAIM_FIXES: dict[str, list[tuple[str, str]]] = {
                      ("Ready for immediate use.", "")],
     "W1580S00504": [("Integrated shelves (no assembly required) offer", "Integrated shelves offer")],
     "W3258P448844": [(" — ships fully assembled", "")],
+    # C. resolved from source evidence (REVIEW.md C1-C3)
+    # C1: vanity top only; source: "ready to use straight out of the box", needs installing.
+    "N725P537033K": [("Arrives ready to enjoy with little to no assembly so you can place and use this Bathroom Vanity the same day.",
+                      "Arrives as a one-piece vanity top, ready to install on a compatible vanity cabinet "
+                      "(cabinet and faucet not included).")],
+    # C2: source "Quick & Effortless Self-Assembly ... unbox and unfold"; aspect already Yes.
+    "W1162P549521": [(_SPEC_ROW_ASSEMBLY_NO, _SPEC_ROW_ASSEMBLY_YES)],
+    # C3: source "EASY ASSEMBLY ... simple to assemble the chair ... about 10 minutes".
+    "W1803P508580": [(_SPEC_ROW_ASSEMBLY_NO, _SPEC_ROW_ASSEMBLY_YES)],
 }
 
 # Never auto-fix depth here (REVIEW.md E: source dims are the compressed package).
