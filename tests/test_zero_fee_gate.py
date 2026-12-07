@@ -1475,7 +1475,7 @@ def test_real_ebay_client_get_listing_fees_retries_transient_500(monkeypatch):
             self.calls += 1
             if self.calls == 1:
                 return _Resp(500, {}, "transient error")
-            return _Resp(200, {"feeSummaries": [{"fees": []}]})
+            return _Resp(200, {"feeSummaries": [{"fees": [{"feeType": "INSERTION_FEE"}]}]})
 
     client.oauth = _OAuth()
     client.session = _Sess()
@@ -1484,4 +1484,84 @@ def test_real_ebay_client_get_listing_fees_retries_transient_500(monkeypatch):
     out = client.get_listing_fees("offer-retry")
     assert client.session.calls == 2
     assert "feeSummaries" in out
+
+
+def test_real_ebay_client_get_listing_fees_retries_empty_fees_25604(monkeypatch):
+    from src.clients.real_ebay_client import RealEbayClient
+
+    client = object.__new__(RealEbayClient)
+    client.base_url = "https://api.ebay.com"
+
+    class _OAuth:
+        def get_valid_token(self):
+            return "tok"
+
+    class _Resp:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+            self.text = ""
+
+        def json(self):
+            return self._payload
+
+    class _Sess:
+        def __init__(self):
+            self.calls = 0
+
+        def post(self, *a, **k):
+            self.calls += 1
+            if self.calls == 1:
+                return _Resp({"feeSummaries": [{"fees": [], "warnings": [{"errorId": 25604}]}]})
+            return _Resp({"feeSummaries": [{"fees": [{"feeType": "INSERTION_FEE", "amount": {"value": "0.00", "currency": "USD"}}]}]})
+
+    client.oauth = _OAuth()
+    client.session = _Sess()
+    monkeypatch.setattr("src.clients.real_ebay_client.time.sleep", lambda *_a: None)
+
+    out = client.get_listing_fees("offer-25604")
+    assert client.session.calls == 2
+    assert out["feeSummaries"][0]["fees"]
+
+
+def test_real_ebay_client_enforces_dynamic_single_value_aspects():
+    from src.clients.real_ebay_client import RealEbayClient
+
+    client = object.__new__(RealEbayClient)
+    client.base_url = "https://api.ebay.com"
+    captured = {}
+
+    class _OAuth:
+        def get_valid_token(self):
+            return "tok"
+
+    class _Resp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {}
+
+    class _Sess:
+        def put(self, url, headers=None, json=None, timeout=None):
+            captured["payload"] = json
+            return _Resp()
+
+    client.oauth = _OAuth()
+    client.session = _Sess()
+    client._prepare_inventory_image_urls = lambda sku, urls, max_images=24: ["https://i.ebayimg.com/a.jpg"]
+
+    client.create_or_replace_inventory_item(
+        "W465P324577",
+        {
+            "title": "Electric Benchtop Router Table Wood Working Tool",
+            "description": "<p>Test</p>",
+            "image_urls": ["https://example.com/a.jpg"],
+            "aspects": {"Material": ["Steel", "Aluminum"], "Brand": ["Unbranded"]},
+            "required_aspect_names": ["Material"],
+            "single_value_aspects": ["Material"],
+        },
+    )
+    assert captured["payload"]["product"]["aspects"]["Material"] == ["Steel"]
+
 

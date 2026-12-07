@@ -567,7 +567,11 @@ class RealEbayClient:
                 response = self.session.post(url, headers=headers, json=payload, timeout=60)
                 if response.status_code == 200:
                     data = response.json()
-                    if isinstance(data, dict) and data.get("feeSummaries"):
+                    summaries = data.get("feeSummaries") if isinstance(data, dict) else None
+                    if isinstance(summaries, list) and any(
+                        isinstance(item, dict) and bool(item.get("fees"))
+                        for item in summaries
+                    ):
                         return data
                     last_data = data if isinstance(data, dict) else {}
                     logging.warning(
@@ -674,13 +678,27 @@ class RealEbayClient:
                 cleaned_aspects[k] = [value] if value else []
 
         # Enforce single-value aspects and run pre-flight truncation/trimming
-        preserved_source_aspects = source_combined_aspect_keys(cleaned_aspects)
+        dynamic_single_aspects = {
+            str(name).strip()
+            for name in (product.get("single_value_aspects") or [])
+            if str(name).strip()
+        }
+        effective_single_aspects = set(SINGLE_VALUE_ASPECTS) | dynamic_single_aspects
+        preserved_source_aspects = (
+            source_combined_aspect_keys(cleaned_aspects) - dynamic_single_aspects
+        )
         sanitize_single_value_aspects(
             cleaned_aspects,
             log=print,
-            multi_value_aspects={key for key in cleaned_aspects if key not in SINGLE_VALUE_ASPECTS}
+            multi_value_aspects={
+                key for key in cleaned_aspects if key not in effective_single_aspects
+            }
             | preserved_source_aspects,
         )
+        for aspect_key in dynamic_single_aspects:
+            vals = cleaned_aspects.get(aspect_key)
+            if isinstance(vals, list) and len(vals) > 1:
+                cleaned_aspects[aspect_key] = [vals[0]]
         _sanitize_assembly_aspects(cleaned_aspects)
         prepare_ebay_aspects(cleaned_aspects, required_aspect_names, log=print)
 

@@ -1741,6 +1741,7 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
     }
     allowed_values_by_name = {}
     aspect_modes_by_name = {}
+    single_value_aspect_names = set()
     for aspect in list(required_aspects_meta) + list(recommended_aspects_meta):
         aspect_name = aspect.get("name")
         if not aspect_name:
@@ -1750,6 +1751,8 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
         mode = aspect.get("mode") or aspect.get("aspectMode")
         if mode:
             aspect_modes_by_name[aspect_name] = mode
+        if str(aspect.get("cardinality") or "").strip().upper() == "SINGLE":
+            single_value_aspect_names.add(aspect_name)
     aspect_blockers = guard_unsourced_aspects(
         completed_aspects,
         source_text=source_text,
@@ -2049,6 +2052,7 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
                 "condition": "NEW",
                 "aspects": completed_aspects,
                 "required_aspect_names": required_aspect_names,
+                "single_value_aspects": sorted(single_value_aspect_names),
             }
             if video_id:
                 inv_product["video_urls"] = [video_id]
