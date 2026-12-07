@@ -244,6 +244,16 @@ def _summarize(entries: list[dict]) -> dict:
     }
 
 
+def _is_stale_qty_one(entry: dict) -> bool:
+    """Live qty stuck at 1 while the supplier supports more (top-up only).
+
+    ``assess_quantity_alignment`` never had a ``stale_qty_one`` status, so the
+    old status filter selected nothing; decide from the quantities instead.
+    """
+    desired = entry.get("desired_quantity")
+    return entry.get("live_quantity") == 1 and isinstance(desired, int) and desired > 1
+
+
 def _select_apply_candidates(
     entries: list[dict],
     only_qty_one: bool,
@@ -257,7 +267,7 @@ def _select_apply_candidates(
             continue
         if entry["desired_quantity"] == 0 and not include_out_of_stock:
             continue
-        if only_qty_one and entry["status"] != "stale_qty_one":
+        if only_qty_one and not _is_stale_qty_one(entry):
             continue
         selected.append(entry)
     return selected
@@ -351,7 +361,7 @@ def _write_log(payload: dict) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Audit published listing quantities")
     parser.add_argument("--apply", action="store_true", help="Apply quantity fixes to eBay")
-    parser.add_argument("--only-qty-one", action="store_true", help="Only fix stale live qty=1 listings")
+    parser.add_argument("--only-qty-one", action="store_true", help="Only top up listings stuck at live qty=1 whose target is higher")
     parser.add_argument(
         "--include-out-of-stock",
         action="store_true",
