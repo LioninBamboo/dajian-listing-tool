@@ -2933,8 +2933,8 @@ def _setup_schedule_ops():
 
     Every other ops-catalog job is considered and skipped with a why-line.
     ads/QC flags cannot register a job that is not on scheduler_allowed_jobs.
-    GrovePop's allowlist is the two ops jobs, so Thursday 09:35 --apply reprice
-    never enters the table.
+    smart_reprice (Mon/Thu 15:45 --apply, after the afternoon QC chain) enters
+    the table only when it is on the allowlist and the ads slice is on.
     """
     ops_time = _ops_daily_time()
     _register_ops_job(
@@ -3402,7 +3402,7 @@ def _get_critical_recovery_tasks():
                 [
                     {
                         'name': 'smart_reprice',
-                        'scheduled_time': '09:35',
+                        'scheduled_time': '15:45',
                         'recovery_grace_minutes': 20,
                         'func': task_smart_reprice,
                         'label': '子店智能调价',
@@ -3411,7 +3411,7 @@ def _get_critical_recovery_tasks():
                     },
                     {
                         'name': 'smart_reprice',
-                        'scheduled_time': '09:35',
+                        'scheduled_time': '15:45',
                         'recovery_grace_minutes': 20,
                         'func': task_smart_reprice,
                         'label': '子店智能调价',
