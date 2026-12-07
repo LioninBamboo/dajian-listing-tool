@@ -42,3 +42,7 @@ pricing:
 
 server:
   port: 8000
+  # 2026-12-07: 主店新 listing 自 10-27 起无人挂广告(PR #49 把 ad_restore 也挂在
+  # 提 bid 的 promote 开关下)。单独放行 ad_restore: 只按基础 5% + 利润/黑名单
+  # 护栏给未推广 listing 开广告, 不抬 bid; cro_promote / ads_enroll 仍关。
+  scheduler_enable_ad_restore: true
