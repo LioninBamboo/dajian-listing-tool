@@ -235,3 +235,34 @@ def test_worker_creation_flags_include_below_normal_on_win32(monkeypatch):
 
     flags = mod._worker_creation_flags()
     assert flags == (0x08000000 | 0x00004000)
+
+
+def test_ops_smart_reprice_recovery_time_matches_afternoon_schedule(monkeypatch):
+    """Missed-task recovery must use the same 15:45 slot as the registered job,
+    or a daemon restart between 09:35 and 15:45 runs reprice before the QC chain."""
+    from src.utils import store_profile as sp
+    from src.utils.store_profile import StoreProfile
+
+    monkeypatch.setattr(
+        sp,
+        "get_store_profile",
+        lambda: StoreProfile(
+            scheduler_profile="ops",
+            brand_name="GrovePop",
+            scheduler_enable_ads=True,
+            scheduler_allowed_jobs=["ops_daily", "order_recheck", "smart_reprice"],
+        ),
+    )
+
+    mod = _load_scheduler()
+    reprice = [t for t in mod._get_critical_recovery_tasks() if t["name"] == "smart_reprice"]
+    assert sorted(t["weekday"] for t in reprice) == [0, 3]
+    assert {t["scheduled_time"] for t in reprice} == {"15:45"}
+
+    mod.setup_schedule()
+    times = {
+        str(job.at_time)[:5]
+        for job in schedule.get_jobs()
+        if "smart_reprice" in job.tags
+    }
+    assert times == {"15:45"}
