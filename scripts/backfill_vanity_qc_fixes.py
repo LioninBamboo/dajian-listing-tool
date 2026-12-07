@@ -100,8 +100,12 @@ CLAIM_FIXES: dict[str, list[tuple[str, str]]] = {
     "W1803P508580": [(_SPEC_ROW_ASSEMBLY_NO, _SPEC_ROW_ASSEMBLY_YES)],
 }
 
-# Never auto-fix depth here (REVIEW.md E: source dims are the compressed package).
-DEPTH_EXCLUDED = {"W5571P440912"}
+# Never derive depth from source for these.
+DEPTH_EXCLUDED: set[str] = set()
+# Remove the optional Item Depth aspect instead: the source "assembled" dims are
+# the compressed package (REVIEW.md E: W5571P440912, 71" sofa listed as 39.6 x 15.1),
+# so no source-backed depth exists and any filled value fails the depth check.
+DEPTH_REMOVE = {"W5571P440912"}
 
 
 def _json(value):
@@ -150,7 +154,10 @@ def plan_fix(sku, status, listing_id, source, title, descriptions, aspects, only
                     problems.append(f"{name}: text not found: {find!r}")
                 # Absent text for a pure deletion is already applied.
 
-    if only in ("depth", "all") and sku not in DEPTH_EXCLUDED and "Item Depth" in new_aspects:
+    if only in ("depth", "all") and sku in DEPTH_REMOVE and "Item Depth" in new_aspects:
+        old_depth = new_aspects.pop("Item Depth")
+        changes.append(f"Item Depth: {old_depth} -> (removed; no reliable source depth)")
+    elif only in ("depth", "all") and sku not in DEPTH_EXCLUDED and "Item Depth" in new_aspects:
         row = (sku, status, listing_id, source["source_title"], source["source_description"],
                source["attributes"], source["specs"],
                {"aspects": new_aspects, "description": new_desc.get(primary, "")})
@@ -321,8 +328,8 @@ def run_live(conn, ebay, row, only, apply):
         for find, repl in CLAIM_FIXES.get(sku, []) if only in ("claims", "all") else []:
             if any(find in t for t in live_texts if t):
                 raise RuntimeError(f"read back still contains {find!r}")
-        if only in ("depth", "all") and "Item Depth" in plan["new_aspects"]:
-            if (p2.get("aspects") or {}).get("Item Depth") != plan["new_aspects"]["Item Depth"]:
+        if only in ("depth", "all") and plan["new_aspects"].get("Item Depth") != (product.get("aspects") or {}).get("Item Depth"):
+            if (p2.get("aspects") or {}).get("Item Depth") != plan["new_aspects"].get("Item Depth"):
                 raise RuntimeError(f"read back Item Depth={(p2.get('aspects') or {}).get('Item Depth')}")
     except Exception as exc:  # restore the backup
         rec["error"] = str(exc)[:300]

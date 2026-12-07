@@ -39,10 +39,18 @@ def test_plan_fix_uses_offer_description_as_primary():
     assert "faucet sold separately" in plan["new_descriptions"]["offer_description"]
 
 
-def test_plan_fix_skips_depth_for_excluded_sku():
-    plan = bf.plan_fix("W5571P440912", "PUBLISHED", "1", SOURCE, "Sofa", {"description": "<p>x</p>"}, ASPECTS, "depth")
+def test_plan_fix_skips_depth_for_excluded_sku(monkeypatch):
+    monkeypatch.setattr(bf, "DEPTH_EXCLUDED", {"X1"})
+    plan = bf.plan_fix("X1", "PUBLISHED", "1", SOURCE, "Sofa", {"description": "<p>x</p>"}, ASPECTS, "depth")
     assert plan["changes"] == []
     assert plan["new_aspects"]["Item Depth"] == ["24.0 in"]
+
+
+def test_plan_fix_removes_depth_without_reliable_source():
+    plan = bf.plan_fix("W5571P440912", "PUBLISHED", "1", SOURCE, "Sofa", {"description": "<p>x</p>"}, ASPECTS, "depth")
+    assert plan["problems"] == []
+    assert "Item Depth" not in plan["new_aspects"]
+    assert plan["new_aspects"]["Item Width"] == ["18.1 in"]
 
 
 class _Resp:
