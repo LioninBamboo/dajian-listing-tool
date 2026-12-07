@@ -68,6 +68,21 @@ def _item_text(item, *names, ns=None) -> str:
     return ""
 
 
+def _active_item_available_quantity(item, ns) -> int | None:
+    """ActiveList QuantityAvailable, else Quantity - QuantitySold; None if unreadable."""
+    try:
+        available = _item_text(item, 'ebay:QuantityAvailable', ns=ns)
+        if available:
+            return max(0, int(float(available)))
+        quantity = _item_text(item, 'ebay:Quantity', ns=ns)
+        if not quantity:
+            return None
+        sold = _item_text(item, 'ebay:SellingStatus/ebay:QuantitySold', ns=ns) or "0"
+        return max(0, int(float(quantity)) - int(float(sold)))
+    except (TypeError, ValueError):
+        return None
+
+
 _OK_ACTIVE_LIST_ACKS = {"success", "warning"}
 
 
@@ -188,7 +203,11 @@ def fetch_all_active_listings(trading=None, max_pages=20) -> tuple[list[LiveList
                 continue
             seen_ids.add(item_id)
             sku = _item_text(item, 'ebay:SKU', ns=ns)
-            listings.append(LiveListing(item_id=item_id, sku=sku))
+            listings.append(LiveListing(
+                item_id=item_id,
+                sku=sku,
+                quantity_available=_active_item_available_quantity(item, ns),
+            ))
 
         if total_pages and page >= total_pages:
             fetch_complete = True

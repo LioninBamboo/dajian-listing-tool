@@ -32,6 +32,9 @@ class LiveListing:
 
     item_id: str
     sku: str = ""
+    # Buyer-visible available quantity from ActiveList (None = not read).
+    # Excluded from equality so identity stays (item_id, sku).
+    quantity_available: Optional[int] = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "item_id", str(self.item_id or "").strip())
@@ -236,6 +239,7 @@ def build_coverage_report(
             continue
         seen_skus.add(row.sku)
         product = row.product_dict(item.item_id)
+        product["live_quantity"] = item.quantity_available
         covered.append(CoverageMatch(
             sku=row.sku,
             live_item_id=item.item_id,

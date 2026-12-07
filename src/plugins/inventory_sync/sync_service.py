@@ -27,7 +27,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / ".env")
 from src.clients.dajian_client import extract_available_inventory_quantity
-from src.utils.ebay_quantity import _listing_quantity_cap
+from src.utils.ebay_quantity import _listing_quantity_cap, assess_quantity_alignment
 from src.utils.inventory_restock_hold import (
     is_restock_held,
     should_block_positive_quantity,
@@ -725,7 +725,7 @@ class InventorySyncService:
         cur.execute("""
             SELECT DISTINCT sku FROM inventory_sync_log 
             WHERE date(synced_at) = ?
-              AND action IN ('out_of_stock', 'price_updated', 'no_change', 'restocked', 'skipped', 'restock_held')
+              AND action IN ('out_of_stock', 'price_updated', 'no_change', 'restocked', 'quantity_aligned', 'skipped', 'restock_held')
         """, (today,))
         
         skus = {row[0] for row in cur.fetchall()}
@@ -2006,7 +2006,7 @@ class InventorySyncService:
                 results.append(result)
                 
                 # 记录同步结果到数据库
-                if not dry_run and result.action in ('out_of_stock', 'price_updated', 'no_change', 'restocked', 'skipped', 'data_missing', 'restock_held'):
+                if not dry_run and result.action in ('out_of_stock', 'price_updated', 'no_change', 'restocked', 'quantity_aligned', 'skipped', 'data_missing', 'restock_held'):
                     self.record_sync(result)
                 
                 # 每10个产品记录一次进度
@@ -2023,6 +2023,48 @@ class InventorySyncService:
         )
         return results
     
+    def _confirm_live_quantity(self, listing_id) -> Optional[int]:
+        """Buyer-visible quantity via Browse/Trading; None when undetermined."""
+        if not listing_id:
+            return None
+        from src.services.buyer_purchasability import is_buyer_purchasable
+
+        result = is_buyer_purchasable(str(listing_id))
+        if result.purchasable is None:
+            return None
+        if result.purchasable is False:
+            return 0
+        return result.quantity
+
+    def _align_live_quantity(self, sku: str, product: Dict, available_quantity,
+                             dry_run: bool) -> Tuple[str, bool]:
+        """Top up / trim an in-stock listing to min(supplier, cap).
+
+        Uses the ActiveList ``live_quantity`` already on the product (no extra
+        API call). Returns (note, failed); an empty note means nothing to do.
+        Zero targets are left to the out-of-stock path.
+        """
+        live = product.get('live_quantity')
+        if live is None or available_quantity is None:
+            return "", False
+        decision = assess_quantity_alignment(live, available_quantity)
+        target = decision.desired_quantity
+        if not decision.should_update or not target:
+            return "", False
+        # ActiveList QuantityAvailable can lag after a write on listings with
+        # sales (seen 2026-12-07: ActiveList 1, GetItem 3-1=2, Browse 2).
+        # Re-read the buyer view before writing; unconfirmed still writes.
+        confirmed = self._confirm_live_quantity(product.get('listing_id'))
+        if confirmed is not None and confirmed == target:
+            return "", False
+        if dry_run:
+            return f"数量 {decision.live_quantity} → {target} (dry run)", False
+        if self.update_ebay_quantity(
+            sku, target, known_listing_id=product.get('listing_id') or None
+        ):
+            return f"数量 {decision.live_quantity} → {target}", False
+        return f"数量对齐失败 ({decision.live_quantity} → {target})", True
+
     def _sync_single_product(self, product: Dict, dry_run: bool, 
                               skip_ebay_check: bool = True,
                               favorites_set: set = None) -> SyncResult:
@@ -2203,6 +2245,12 @@ class InventorySyncService:
                     supplier_in_stock=True,
                 )
 
+            # 4.5 数量对齐：一直有货的链接卖掉一件后会停在 1（或供应商只剩 1 件时仍挂 2），
+            # 之前只在断货/恢复时写数量，这里按 ActiveList 的实时数量补齐/下调。
+            qty_note, qty_failed = self._align_live_quantity(
+                sku, product, available_quantity, dry_run
+            )
+
             # 5. 检查价格变化
             price_result = self._check_and_update_price(
                 sku, product, current_price, shipping_cost, dry_run
@@ -2216,7 +2264,24 @@ class InventorySyncService:
                     action='price_updated',
                     old_value=f'成本${old_base_cost:.2f} (商品${old_cost.get("product_price", 0):.2f}+运费${old_cost.get("shipping_cost", 0):.2f})',
                     new_value=f'成本${new_base_cost:.2f} (商品${current_price:.2f}+运费${shipping_cost or 0:.2f}), 新售价${price_result:.2f}',
-                    message='大建价格变化，已更新 eBay 售价',
+                    message='大建价格变化，已更新 eBay 售价' + (f'；{qty_note}' if qty_note else ''),
+                    supplier_in_stock=True,
+                )
+
+            if qty_failed:
+                return SyncResult(
+                    sku=sku,
+                    action='error',
+                    message=qty_note,
+                    supplier_in_stock=True,
+                )
+            if qty_note:
+                return SyncResult(
+                    sku=sku,
+                    action='quantity_aligned',
+                    old_value=f"数量{product.get('live_quantity')}",
+                    new_value=qty_note,
+                    message=qty_note,
                     supplier_in_stock=True,
                 )
             

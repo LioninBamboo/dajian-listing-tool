@@ -80,6 +80,7 @@ def send_email_report(results: list, to_email: str):
         f"✅ 无变化: {action_counts.get('no_change', 0)}",
         f"🔴 库存归零: {action_counts.get('out_of_stock', 0)}",
         f"� 补货上架: {action_counts.get('restocked', 0)}",
+        f"🔢 数量对齐: {action_counts.get('quantity_aligned', 0)}",
         f"�💰 价格更新: {action_counts.get('price_updated', 0)}",
         f"⏭️ 已跳过: {action_counts.get('skipped', 0)}",
         f"❌ 错误: {action_counts.get('error', 0)}",
@@ -87,7 +88,7 @@ def send_email_report(results: list, to_email: str):
     ]
     
     # 添加详细变更记录
-    changes = [r for r in results if r.action in ('out_of_stock', 'price_updated', 'restocked')]
+    changes = [r for r in results if r.action in ('out_of_stock', 'price_updated', 'restocked', 'quantity_aligned')]
     if changes:
         summary_lines.append("=== 变更详情 ===")
         for r in changes[:20]:  # 最多显示 20 条
@@ -95,6 +96,8 @@ def send_email_report(results: list, to_email: str):
                 summary_lines.append(f"🔴 {r.sku}: {r.message}")
             elif r.action == 'restocked':
                 summary_lines.append(f"🟢 {r.sku}: {r.message}")
+            elif r.action == 'quantity_aligned':
+                summary_lines.append(f"🔢 {r.sku}: {r.message}")
             elif r.action == 'price_updated':
                 summary_lines.append(f"💰 {r.sku}: {r.old_value} → {r.new_value}")
     
@@ -158,6 +161,10 @@ def send_email_report(results: list, to_email: str):
                     <td style="padding: 10px; border: 1px solid #ddd;">🟢 补货上架</td>
                     <td style="padding: 10px; border: 1px solid #ddd; color: green;"><strong>{action_counts.get('restocked', 0)}</strong></td>
                 </tr>
+                <tr>
+                    <td style="padding: 10px; border: 1px solid #ddd;">🔢 数量对齐</td>
+                    <td style="padding: 10px; border: 1px solid #ddd;">{action_counts.get('quantity_aligned', 0)}</td>
+                </tr>
                 <tr style="background: #fff3e0;">
                     <td style="padding: 10px; border: 1px solid #ddd;">💰 价格更新</td>
                     <td style="padding: 10px; border: 1px solid #ddd; color: orange;"><strong>{action_counts.get('price_updated', 0)}</strong></td>
@@ -180,6 +187,8 @@ def send_email_report(results: list, to_email: str):
                     html_content += f"<li>🔴 <strong>{r.sku}</strong>: {r.message}</li>"
                 elif r.action == 'restocked':
                     html_content += f"<li>🟢 <strong>{r.sku}</strong>: {r.message}</li>"
+                elif r.action == 'quantity_aligned':
+                    html_content += f"<li>🔢 <strong>{r.sku}</strong>: {r.message}</li>"
                 elif r.action == 'price_updated':
                     html_content += f"<li>💰 <strong>{r.sku}</strong>: {r.old_value} → {r.new_value}</li>"
             html_content += "</ul>"
@@ -238,6 +247,7 @@ def main():
     logger.info(f"无变化: {action_counts.get('no_change', 0)}")
     logger.info(f"库存归零: {action_counts.get('out_of_stock', 0)}")
     logger.info(f"补货上架: {action_counts.get('restocked', 0)}")
+    logger.info(f"数量对齐: {action_counts.get('quantity_aligned', 0)}")
     logger.info(f"价格更新: {action_counts.get('price_updated', 0)}")
     logger.info(f"跳过: {action_counts.get('skipped', 0)}")
     logger.info(f"错误: {action_counts.get('error', 0)}")
