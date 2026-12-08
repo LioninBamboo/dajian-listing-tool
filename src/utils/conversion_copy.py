@@ -89,6 +89,20 @@ def _aspect_or_attr(aspects: Mapping, attrs: Mapping, specs: Mapping, *keys: str
     return ""
 
 
+_UPHOLSTERY_TOKEN_PATTERN = r"upholster|chenille|fabric|velvet|corduroy|microsuede|linen"
+
+# Products whose fabric is genuinely upholstery (seating, beds, headboards).
+_UPHOLSTERED_FURNITURE_RE = re.compile(
+    r"\b(?:sofa|couch|loveseat|sectional|futon|chaise|recliner|armchair|chair|ottoman|pouf|"
+    r"bench|stool|settee|daybed|bed|headboard|upholster\w*|seat(?:ing)?|cushion\w*)s?\b",
+    re.IGNORECASE,
+)
+
+
+def _is_upholstered_furniture(title: str, label: str) -> bool:
+    return bool(_UPHOLSTERED_FURNITURE_RE.search(f"{title or ''} {label or ''}"))
+
+
 def _expand_token(token: str, *, label: str, title: str) -> str | None:
     t = _clean(token).lower()
     if not t or len(t) < 3:
@@ -98,13 +112,16 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
         return None
 
     rules = [
+        # No-assembly wording must be tested before the bare "assembly" rule,
+        # otherwise "no assembly" produced the assembly-required sentence.
+        (r"no\s*assembly|zero\s*assembly|without\s+(?:any\s+)?assembly|assembly[\s-]*free|"
+         r"fully\s*assembled|ready\s*to\s*use",
+         f"Arrives ready to enjoy with little to no assembly so you can place and use this {label} the same day."),
         (r"easy\s*to\s*assemble|easy\s*assembly|assembly",
          f"Assembly is straightforward—most homes set up this {label} quickly with the included hardware and clear instructions."),
-        (r"no\s*assembly|fully\s*assembled|ready\s*to\s*use",
-         f"Arrives ready to enjoy with little to no assembly so you can place and use this {label} the same day."),
         (r"storage|drawer|compartment|cubby",
          f"Thoughtful storage keeps everyday essentials organized so the top surface stays clean and usable."),
-        (r"upholster|chenille|fabric|velvet|corduroy|microsuede|linen",
+        (_UPHOLSTERY_TOKEN_PATTERN,
          f"Soft, inviting upholstery adds texture and comfort that elevates bedroom or living-room style."),
         (r"metal|steel|iron frame|sturdy|durable|solid",
          f"A sturdy build is designed for everyday use so the {label} feels stable and long-lasting."),
@@ -143,6 +160,9 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
     ]
     for pat, sentence in rules:
         if re.search(pat, t, re.I):
+            if pat == _UPHOLSTERY_TOKEN_PATTERN and not _is_upholstered_furniture(title, label):
+                # "fabric" on an umbrella canopy or a flag is not upholstery.
+                continue
             return sentence
     # Generic benefit from a readable phrase
     if len(_words(token)) >= 3 and not _is_keyword_soup(token):
