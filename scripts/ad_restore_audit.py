@@ -57,6 +57,11 @@ log = logging.getLogger('ad_restore_audit')
 
 DB_PATH = str(ROOT / 'ebay_collection.db')
 
+# Categories where eBay rejects Promoted Listings ads for multi-quantity
+# listings (HTTP 409, errorId 35052). Every in-stock listing is multi-quantity
+# (listing cap 2), so these never take an ad: skip them instead of failing daily.
+AD_INELIGIBLE_CATEGORIES = frozenset({'88433'})
+
 # ─── 数据加载 ──────────────────────────────────────────
 
 def load_published_skus() -> List[Dict[str, Any]]:
@@ -180,6 +185,7 @@ def fetch_live_listing_state(oauth, sku: str,
                 'listing_id': str(offer.get('listingId', '') or ''),
                 'marketplace_id': offer.get('marketplaceId'),
                 'price': price,
+                'category_id': str(offer.get('categoryId') or ''),
             })
 
         preferred = [
@@ -195,6 +201,7 @@ def fetch_live_listing_state(oauth, sku: str,
                         'state': 'live',
                         'listing_id': expected_listing_id,
                         'live_price': offer['price'],
+                        'category_id': offer['category_id'],
                     }
 
             live_listing_ids = [o['listing_id'] for o in preferred if o['listing_id']]
@@ -221,6 +228,7 @@ def fetch_live_listing_state(oauth, sku: str,
                     'state': 'live',
                     'listing_id': offer['listing_id'],
                     'live_price': offer['price'],
+                    'category_id': offer['category_id'],
                 }
     except Exception as e:
         log.warning(f"  {sku}: fetch_live_listing_state 失败: {e}")
@@ -349,6 +357,7 @@ def run_audit(apply_changes: bool, send_email: bool,
         'skip_low_margin': [],
         'skip_not_live': [],
         'no_live_price': [],
+        'skip_ineligible_category': [],
     }
     for i, sku_info in enumerate(not_promoted, 1):
         sku = sku_info['sku']
@@ -372,6 +381,14 @@ def run_audit(apply_changes: bool, send_email: bool,
                 'live_listing_ids': live_state.get('live_listing_ids', []),
             })
             continue
+        category_id = str(live_state.get('category_id') or '')
+        if category_id in AD_INELIGIBLE_CATEGORIES:
+            decisions['skip_ineligible_category'].append({
+                'sku': sku,
+                'listing_id': sku_info['listing_id'],
+                'category_id': category_id,
+            })
+            continue
         live_price = float(live_state['live_price'])
         result = evaluate_sku(sku_info, live_price, target_bid, safety_margin)
         decisions[result['decision']].append(result)
@@ -384,6 +401,7 @@ def run_audit(apply_changes: bool, send_email: bool,
     log.info(f"⚠️  现价不安全跳过: {len(decisions['skip_unsafe'])}")
     log.info(f"🛑 已结束/错配跳过: {len(decisions['skip_not_live'])}")
     log.info(f"❓ 无现价数据: {len(decisions['no_live_price'])}")
+    log.info(f"🚫 类目不支持推广跳过: {len(decisions['skip_ineligible_category'])}")
 
     # 6. 实施
     restored, restore_failed = [], []
@@ -430,6 +448,7 @@ def run_audit(apply_changes: bool, send_email: bool,
             'skip_unsafe': len(decisions['skip_unsafe']),
             'skip_not_live': len(decisions['skip_not_live']),
             'no_live_price': len(decisions['no_live_price']),
+            'skip_ineligible_category': len(decisions['skip_ineligible_category']),
             'restored_ok': len(restored),
             'restore_failed': len(restore_failed),
         },
