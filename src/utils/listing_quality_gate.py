@@ -1470,6 +1470,49 @@ def rewrite_assembly_copy(description: str, expected: str | None) -> str:
     return _upsert_assembly_specs_row(updated, expected)
 
 
+def rewrite_assembly_copy_by_sentence(description: str, expected: str | None) -> str | None:
+    """Fail-closed assembly fix for live descriptions.
+
+    ``rewrite_assembly_copy`` substitutes phrases in place, which can leave
+    contradictions such as "requires assembly, just unbox and use" or
+    "hung on the wall assembly required".  This variant drops each whole
+    sentence (or spec row) that contradicts ``expected``, removes blocks left
+    empty, refreshes the Assembly Required spec row, and returns ``None`` when
+    the result still contradicts ``expected`` or is less clean than before.
+    """
+    from src.utils.description_sentence_edit import (
+        broken_text_count,
+        drop_sentences_matching,
+    )
+
+    if not description or expected not in {"Yes", "No"}:
+        return description or ""
+
+    def _contradicts(text: str) -> bool:
+        return bool(_iter_assembly_contradiction_matches(text, expected))
+
+    # Spec-table rows span several text nodes ("Assembly Required" | "Yes"),
+    # so judge each row as a whole before the sentence pass.
+    def _drop_row(match: re.Match[str]) -> str:
+        return "" if _contradicts(match.group(0)) else match.group(0)
+
+    updated = re.sub(r"<tr\b[^>]*>.*?</tr>", _drop_row, description, flags=re.IGNORECASE | re.DOTALL)
+    updated = drop_sentences_matching(updated, _contradicts)
+    if updated is None:
+        return None
+
+    if expected == "No":
+        updated = re.sub(r",?\s*1 x Assembly Instructions", "", updated, flags=re.IGNORECASE)
+        updated = re.sub(r",?\s*1 x Hardware Kit", "", updated, flags=re.IGNORECASE)
+
+    updated = _upsert_assembly_specs_row(updated, expected)
+    if _iter_assembly_contradiction_matches(updated, expected):
+        return None
+    if broken_text_count(updated) > broken_text_count(description):
+        return None
+    return updated
+
+
 def apply_source_assembly_requirement(
     opt: dict[str, Any],
     *,
