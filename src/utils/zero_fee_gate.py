@@ -17,6 +17,7 @@ from typing import Any, Callable, Mapping, Optional
 from src.utils.publish_fee_preview import (
     HIGH_FEE_PATH_PREFIXES,
     HIGH_FEE_PATH_SEGMENTS,
+    HIGH_FEE_SEGMENT_EXEMPT_ROOTS,
     _blacklist_applies_to_store,
     _ids_from_blacklist_payload,
     _path_entries_from_blacklist_payload,
@@ -168,7 +169,8 @@ def category_match_reason(
     state = blacklist if blacklist is not None else load_blacklist_state(blacklist_path)
     if cid and any(cid == normalize_category_id(item) for item in state.ids):
         return REASON_HIGH_FEE_CATEGORY
-    if any(segment in HIGH_FEE_PATH_SEGMENTS for segment in segments):
+    segment_rule_exempt = bool(incoming) and incoming[0] in HIGH_FEE_SEGMENT_EXEMPT_ROOTS
+    if not segment_rule_exempt and any(segment in HIGH_FEE_PATH_SEGMENTS for segment in segments):
         return REASON_HIGH_FEE_CATEGORY
     if _prefix_matches(incoming or segments):
         return REASON_HIGH_FEE_CATEGORY

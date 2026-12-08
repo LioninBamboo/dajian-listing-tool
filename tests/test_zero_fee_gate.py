@@ -251,6 +251,40 @@ def test_row17_whole_segment_trailers_blocks(tmp_path):
     assert result.reason == REASON_HIGH_FEE_CATEGORY
 
 
+def test_bicycle_trailers_under_sporting_goods_pass(tmp_path):
+    # 85040 was the only false positive in the US tree; no insertion fee is charged.
+    result = _gate(
+        tmp_path,
+        category_id="85040",
+        category_path="Sporting Goods > Cycling > Bicycle Accessories > Trailers",
+    )
+    assert result.ok
+
+
+def test_heavy_equipment_trailers_still_block(tmp_path):
+    result = _gate(
+        tmp_path,
+        category_id="95495",
+        category_path="Business & Industrial > Heavy Equipment, Parts & Attachments > Heavy Equipment > Trailers",
+    )
+    assert result.reason == REASON_HIGH_FEE_CATEGORY
+
+
+def test_trailers_leaf_name_without_path_still_blocks(tmp_path):
+    from src.utils.zero_fee_gate import category_match_reason
+
+    reason = category_match_reason("85040", "", "Trailers", blacklist_path=_blacklist(tmp_path))
+    assert reason == REASON_HIGH_FEE_CATEGORY
+
+
+def test_exempt_roots_are_real_top_level_categories():
+    from src.utils.publish_fee_preview import HIGH_FEE_SEGMENT_EXEMPT_ROOTS
+
+    assert "ebay motors" not in HIGH_FEE_SEGMENT_EXEMPT_ROOTS
+    assert "business & industrial" not in HIGH_FEE_SEGMENT_EXEMPT_ROOTS
+    assert "home" not in HIGH_FEE_SEGMENT_EXEMPT_ROOTS
+
+
 def test_row18_prefix_trap_boatsxyz_passes(tmp_path):
     result = _gate(
         tmp_path,
