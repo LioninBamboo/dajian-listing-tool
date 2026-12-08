@@ -131,7 +131,7 @@ LISTING_WRITER_TASKS = frozenset(
 WRITER_TASK_TIMEOUT = {
     "daily_tasks": 14400,
     "auto_publish": 3600,
-    "ops_daily": 1800,
+    "ops_daily": 5400,
     "listing_audit": 10800,
     "source_aspect_autofix": 7200,
     "semantic_rewrite": 7200,
