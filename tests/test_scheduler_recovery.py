@@ -46,6 +46,8 @@ DAEMON_SPEC.loader.exec_module(scheduler_daemon)
 
 import pytest
 
+_REAL_NOTIFY_FAILURE = scheduler_daemon._notify_failure
+
 
 @pytest.fixture(scope="module", autouse=True)
 def _restore_schedule_module_after_file():
@@ -63,6 +65,33 @@ def force_full_scheduler_profile(monkeypatch):
     """Recovery tests assert the full profile table; force non-ops on host ops stores."""
     monkeypatch.setattr(scheduler_daemon, '_is_ops_scheduler', lambda: False)
     monkeypatch.setattr(scheduler_daemon, '_resolved_allowed_jobs', lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_side_effects(monkeypatch):
+    """Never send failure mail or start real project scripts from these tests.
+
+    2026-12-07: unstubbed finance/GIGA recovery tasks ran for real here; in a
+    worktree without .venv each pytest run mailed 15 failure emails.
+    """
+    monkeypatch.setattr(scheduler_daemon, '_notify_failure', lambda *a, **k: None)
+    real_run_task = scheduler_daemon.run_task
+    scripts_dir = (ROOT / 'scripts').resolve()
+
+    def _guarded_run_task(task_name, cmd_args, *args, **kwargs):
+        for part in cmd_args:
+            try:
+                path = Path(str(part)).resolve()
+            except (OSError, ValueError):
+                continue
+            if scripts_dir in path.parents:
+                pytest.fail(
+                    f'test reached real run_task for {task_name}: {path}; '
+                    'stub the task function (see _stub_recent_recovery_tasks)'
+                )
+        return real_run_task(task_name, cmd_args, *args, **kwargs)
+
+    monkeypatch.setattr(scheduler_daemon, 'run_task', _guarded_run_task)
 
 
 class FixedNoonDateTime(datetime):
@@ -228,6 +257,12 @@ def _stub_recent_recovery_tasks(monkeypatch, record):
         ('task_cro_lifecycle_evaluate', 'cro_lifecycle_evaluate'),
         ('task_source_refresh', 'source_refresh'),
         ('task_semantic_rewrite', 'semantic_rewrite'),
+        ('task_finance_sync', 'finance_sync'),
+        ('task_giga_dropship_push', 'giga_dropship_push'),
+        ('task_giga_dropship_sync', 'giga_dropship_sync'),
+        ('task_ops_daily', 'ops_daily'),
+        ('task_smart_reprice', 'smart_reprice'),
+        ('task_ads_enroll', 'ads_enroll'),
     ):
         monkeypatch.setattr(scheduler_daemon, attr, record(name))
 
@@ -2367,3 +2402,37 @@ def test_recover_missed_tasks_retriggers_skipped_autofix_after_newer_audit(tmp_p
     scheduler_daemon.recover_missed_tasks(log_when_clean=False)
 
     assert calls == ['source_aspect_autofix', 'semantic_rewrite', 'missing_video_autofix']
+
+
+def _capture_failure_mail(monkeypatch):
+    import src.utils.email_sender as email_sender
+
+    sent = []
+    monkeypatch.setattr(email_sender, 'send_email', lambda subject, html, *a, **k: sent.append(subject))
+    monkeypatch.setattr(scheduler_daemon, '_last_failure_mail_at', {})
+    return sent
+
+
+def test_notify_failure_never_mails_under_pytest(monkeypatch):
+    sent = _capture_failure_mail(monkeypatch)
+    monkeypatch.setenv('PYTEST_CURRENT_TEST', 'tests/x.py::test_y (call)')
+
+    _REAL_NOTIFY_FAILURE('finance_sync', 'Exception: [WinError 2]')
+
+    assert sent == []
+
+
+def test_notify_failure_rate_limits_per_task(monkeypatch):
+    sent = _capture_failure_mail(monkeypatch)
+    monkeypatch.delenv('PYTEST_CURRENT_TEST', raising=False)
+    clock = {'now': 1_000_000.0}
+    monkeypatch.setattr(scheduler_daemon.time, 'time', lambda: clock['now'])
+
+    _REAL_NOTIFY_FAILURE('finance_sync', 'boom')
+    _REAL_NOTIFY_FAILURE('finance_sync', 'boom again')
+    _REAL_NOTIFY_FAILURE('giga_dropship_sync', 'boom')
+    assert len(sent) == 2
+
+    clock['now'] += scheduler_daemon._FAILURE_MAIL_COOLDOWN_SEC + 1
+    _REAL_NOTIFY_FAILURE('finance_sync', 'boom later')
+    assert len(sent) == 3

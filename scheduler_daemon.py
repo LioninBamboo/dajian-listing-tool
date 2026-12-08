@@ -1599,8 +1599,27 @@ def _tail_file(path, n=5):
         return '(无法读取日志)'
 
 
+_FAILURE_MAIL_COOLDOWN_SEC = 3600
+_last_failure_mail_at = {}
+
+
 def _notify_failure(task_name, error_msg):
-    """任务失败时发送简短通知邮件"""
+    """任务失败时发送简短通知邮件
+
+    - pytest 下从不发信 (2026-12-07: 测试在无 .venv 的 worktree 里触发 45 封失败邮件)
+    - 同一任务 60 分钟内只发一封, 其余只记日志 (health 照常记录 failed)
+    """
+    if os.environ.get('PYTEST_CURRENT_TEST'):
+        logger.info(f"pytest 运行中, 跳过失败通知邮件: {task_name}")
+        return
+    now_ts = time.time()
+    last_ts = _last_failure_mail_at.get(task_name)
+    if last_ts is not None and now_ts - last_ts < _FAILURE_MAIL_COOLDOWN_SEC:
+        logger.warning(
+            f"失败通知邮件限流: {task_name} 在 {(now_ts - last_ts) / 60:.0f} 分钟前已发过, 本次只记日志"
+        )
+        return
+    _last_failure_mail_at[task_name] = now_ts
     try:
         from src.utils.email_sender import send_email
         now = datetime.now().strftime('%Y-%m-%d %H:%M')
