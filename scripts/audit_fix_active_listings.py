@@ -106,6 +106,7 @@ from src.utils.approved_category import (
 from src.utils.audit_severity import normalize_severity
 from src.utils.category_decision import category_gate_report_flags
 from src.utils.publish_validation import first_aspect_text, measurement_issue
+from src.utils.category_default_policy import resolve_category_default
 from src.utils.publish_autofix import (
     SINGLE_VALUE_ASPECTS,
     prepare_ebay_aspects,
@@ -1913,7 +1914,11 @@ def _fill_missing_required_aspects(aspects, category_id, title):
         if detected:
             aspects[aspect_name] = [detected] if not isinstance(detected, list) else detected
         elif aspect_name in defaults:
-            aspects[aspect_name] = [defaults[aspect_name]]
+            # Title only: the live description may already carry an earlier
+            # invented template value, so it is not evidence.
+            value = resolve_category_default(aspect_name, defaults[aspect_name], title=title or "")
+            if value is not None:
+                aspects[aspect_name] = [value] if not isinstance(value, list) else value
 
     return aspects
 
