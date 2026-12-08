@@ -356,6 +356,16 @@ def _plain_text(value: str) -> str:
     return _clean_text(text)
 
 
+def _split_glued_words(text: str) -> str:
+    """Split words that supplier HTML glued together at a tag boundary.
+
+    GIGA copy often renders ``<b>Versatile Use</b>No assembly required`` as
+    ``UseNo assembly required``; without a space ``\\bno\\s+assembly`` cannot
+    match and the trailing ``assembly required`` reads as a positive cue.
+    """
+    return re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", str(text or ""))
+
+
 def _text_matches_any(text: str, patterns: tuple[str, ...]) -> bool:
     normalized = _plain_text(text).lower()
     if not normalized:
@@ -599,6 +609,15 @@ def _normalize_yes_no(value: Any) -> str | None:
     return None
 
 
+# "requires no assembly" / "without any assembly" (e.g. a wall mirror "hung on
+# the wall without any assembly").  Benign tails such as "without any assembly
+# tools" are excluded.
+_REQUIRES_NO_ASSEMBLY_PATTERN = r"\brequires?\s+no\s+assembly\b"
+_WITHOUT_ANY_ASSEMBLY_PATTERN = (
+    r"\bwithout\s+any\s+assembly\b(?!\s+(?:tools?|instructions?|manuals?|guides?|hardware|skills?|experience))"
+)
+
+
 def infer_source_assembly_required(
     attributes: Mapping[str, Any] | None = None,
     specs: Mapping[str, Any] | None = None,
@@ -621,7 +640,7 @@ def infer_source_assembly_required(
                 if parsed:
                     return parsed
 
-    text = _plain_text(source_description)
+    text = _split_glued_words(_plain_text(source_description))
     keyed_patterns = (
         r"\bassembly\s+required\s*[:：]?\s*(yes|no)\b",
         r"\brequires\s+assembly\s*[:：]?\s*(yes|no)\b",
@@ -647,6 +666,8 @@ def infer_source_assembly_required(
         r"\bassembly[-\s]?free\b",
         r"\b(?:ships?\s+)?fully\s+(?:pre[-\s]?assembled|assembled)\b",
         r"\bready\s+to\s+use\s+right\s+out\s+of\s+the\s+box\b",
+        _REQUIRES_NO_ASSEMBLY_PATTERN,
+        _WITHOUT_ANY_ASSEMBLY_PATTERN,
     )
     positive_patterns = (
         r"\bassembly\s+(?:is\s+)?required\b",
@@ -697,6 +718,8 @@ _PACKAGE_ASSEMBLY_DIMENSION_KEYS = {
 }
 
 _ASSEMBLY_NEGATIVE_CUE_PATTERNS = (
+    ("requires_no_assembly", _REQUIRES_NO_ASSEMBLY_PATTERN),
+    ("without_any_assembly", _WITHOUT_ANY_ASSEMBLY_PATTERN),
     ("no_assembly", r"\bno\s+assembly\s+required\b"),
     ("assembly_required_no", r"\bassembly\s+required\s*[:：]?\s*no\b"),
     ("assembly_not_required", r"\bassembly\s+(?:is\s+)?not\s+required\b"),
@@ -818,7 +841,7 @@ def infer_package_assembly_evidence(
     package = dimensions["package"]
     available = all(value is not None for value in assembled + package)
     title_text = _plain_text(source_title).lower()
-    text = _plain_text(f"{source_title} {source_description}").lower()
+    text = _split_glued_words(_plain_text(f"{source_title} {source_description}")).lower()
     negative_cues = [
         name for name, pattern in _ASSEMBLY_NEGATIVE_CUE_PATTERNS
         if re.search(pattern, text, flags=re.IGNORECASE)

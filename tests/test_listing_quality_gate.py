@@ -2765,3 +2765,61 @@ def test_rewrite_assembly_copy_keeps_benign_without_assembly_phrases():
     assert rewrite_assembly_copy(benign, "Yes").startswith(benign)
     fixed = rewrite_assembly_copy("Use it right away without assembly.", "Yes")
     assert "without assembly" not in fixed
+
+
+def _assembly_decision_for(title, description, attributes, specs):
+    from src.utils.listing_quality_gate import infer_assembly_decision
+
+    return infer_assembly_decision(
+        source_title=title,
+        source_description=description,
+        attributes=attributes,
+        specs=specs,
+        current_assembly="Yes",
+    )
+
+
+def test_glued_no_assembly_required_after_bold_heading_is_no():
+    # W2510P567244: GIGA HTML renders "<b>Versatile Use</b>No assembly required".
+    decision = _assembly_decision_for(
+        "Teddy Fabric Lazy Bean Bag Sofa Chair, High-Density Foam Padded Accent Armchair",
+        "<p><b>Instant Expansion &amp; Versatile Use</b>No assembly required. Arriving "
+        "vacuum-compressed, simply open the package and it will naturally expand.</p>",
+        {"Assembled Length (in.)": "37.4", "Assembled Width (in.)": "33.9", "Assembled Height (in.)": "32.3"},
+        {"Package Length (in.)": "19.3", "Package Width (in.)": "16.5", "Package Height (in.)": "13.0"},
+    )
+    assert decision["required"] == "No"
+    assert decision["source"] == "No"
+
+
+def test_wall_mirror_hung_without_any_assembly_is_no_despite_easy_install():
+    # W708P588175: "Easy to install" refers to hanging on hooks, not assembly.
+    decision = _assembly_decision_for(
+        "24X24 White Decorative Wall Mirror for Home, Octagonal Geometric Mirror with Metal Frame",
+        "<p>【Easy to install】There are two hooks on the back of this geometric hanging wall "
+        "mirror, which can be safely and easily hung on the wall without any assembly.</p>",
+        {"Assembled Length (in.)": "24.0", "Assembled Width (in.)": "24.0", "Assembled Height (in.)": "1.2"},
+        {"Package Length (in.)": "27.6", "Package Width (in.)": "27.6", "Package Height (in.)": "2.4"},
+    )
+    assert decision["required"] == "No"
+    assert "without_any_assembly" in decision["package"]["negative_cues"]
+
+
+def test_requires_no_assembly_is_source_no_for_rigid_table():
+    # W1151P500000: package larger than product in every dimension.
+    decision = _assembly_decision_for(
+        "39.3*21.7*11.8 Inch Grey Stone Pattern MDF Coffee Table",
+        "<p>Ready-to-Use: This coffee table requires no assembly, just unbox and use.</p>",
+        {"Assembled Length (in.)": "39.30", "Assembled Width (in.)": "21.70", "Assembled Height (in.)": "11.80"},
+        {"Package Length (in.)": "43.00", "Package Width (in.)": "25.50", "Package Height (in.)": "14.50"},
+    )
+    assert decision["required"] == "No"
+    assert decision["status"] == "source"
+
+
+def test_without_any_assembly_tools_is_not_a_no_assembly_cue():
+    from src.utils.listing_quality_gate import infer_source_assembly_required
+
+    assert infer_source_assembly_required(
+        {}, {}, "Easy assembly that you can finish without any assembly tools."
+    ) == "Yes"
