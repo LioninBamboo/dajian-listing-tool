@@ -24,6 +24,22 @@ HIGH_FEE_PATH_PREFIXES = (
     "ebay motors > other vehicles & trailers",
     "ebay motors > cars & trucks",
 )
+# Real eBay US top-level categories that hold no vehicle / heavy-equipment
+# insertion-fee tiers. A bare "Trailers" segment under one of these roots is
+# not a high-fee category (e.g. 85040 Sporting Goods > Cycling > Bicycle
+# Accessories > Trailers). eBay Motors and Business & Industrial are left out
+# on purpose, and an unknown root still fails closed.
+HIGH_FEE_SEGMENT_EXEMPT_ROOTS = frozenset({
+    "antiques", "art", "baby", "books & magazines", "cameras & photo",
+    "cell phones & accessories", "clothing, shoes & accessories",
+    "coins & paper money", "collectibles",
+    "computers",  # "Computers/Tablets & Networking": _path_segments splits on "/"
+    "consumer electronics", "crafts", "dolls & bears", "entertainment memorabilia",
+    "health & beauty", "home & garden", "jewelry & watches", "movies & tv",
+    "music", "musical instruments & gear", "pet supplies", "pottery & glass",
+    "sporting goods", "sports mem, cards & fan shop", "stamps", "toys & hobbies",
+    "video games & consoles",
+})
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_HIGH_FEE_BLACKLIST_RELATIVE = Path("data") / "config" / "high_fee_category_blacklist.json"
 DEFAULT_HIGH_FEE_BLACKLIST_CANDIDATES = (
