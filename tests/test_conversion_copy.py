@@ -126,3 +126,46 @@ def test_placeholder_aspects_are_not_stated_as_facts():
         aspects={"Material": ["Not specified in source"], "Color": ["N/A"]},
     )
     assert bullets == []
+
+
+def _bullets_from_tokens(title, tokens, aspects=None):
+    return build_conversion_feature_bullets(
+        title=title, source_description="", aspects=aspects or {}, characteristics=tokens, limit=6
+    )
+
+
+def test_seating_sentences_need_a_seating_product():
+    for title in (
+        '14"/20" 2 pcs/set ABS Spinner Wheel Luggage with Combination Lock',
+        "Heavy Duty Lawn Leveling Rake with 79.5 in Long Handle",
+        "Oval Cast Iron Charcoal Grill Tabletop Hibachi Portable Camping Stove",
+        "Set of 2 Modern Nightstands with 2 Drawers",
+    ):
+        joined = " ".join(_bullets_from_tokens(title, ["multi-purpose", "cushion", "armrest", "recline"])).lower()
+        assert "as seating" not in joined, title
+        assert "want to sit" not in joined, title
+        assert "armrest" not in joined, title
+    seat = " ".join(_bullets_from_tokens("Accent Armchair Faux Leather Metal Frame", ["multi-purpose"])).lower()
+    assert "as seating" in seat
+
+
+def test_bed_foot_and_sleeper_sentences_need_matching_products():
+    joined = " ".join(_bullets_from_tokens("Modern Console Table with Egg-Shaped Base", ["king size", "fold"])).lower()
+    assert "foot of a bed" not in joined
+    assert "overnight guests" not in joined
+    joined = " ".join(_bullets_from_tokens("Foldable Garden Wagon Cart", ["fold"])).lower()
+    assert "overnight guests" not in joined
+    bench = " ".join(_bullets_from_tokens("Upholstered Storage Bench for Bedroom", ["king size"])).lower()
+    assert "foot of a bed" in bench
+
+
+def test_assembly_sentences_follow_the_assembly_aspect():
+    no = " ".join(_bullets_from_tokens(
+        "MGO Garden Planter Antique White", ["easy to assemble"], {"Assembly Required": ["No"]})).lower()
+    assert "assembly is straightforward" not in no
+    yes = " ".join(_bullets_from_tokens(
+        "Outdoor Storage Shed", ["no assembly"], {"Assembly Required": ["Yes"]})).lower()
+    assert "little to no assembly" not in yes
+    unknown = " ".join(_bullets_from_tokens("Outdoor Storage Shed", ["easy to assemble"])).lower()
+    assert "assembly is straightforward" in unknown
+    assert "included hardware" not in unknown
