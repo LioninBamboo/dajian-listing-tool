@@ -135,3 +135,24 @@ def _no_live_taxonomy_refresh(monkeypatch, request):
 
     monkeypatch.setattr(category_tree_cache, "store_runtime_tree_ids", lambda: ())
     yield
+
+
+class _BlockedSMTP:
+    """Stands in for smtplib.SMTP/SMTP_SSL so no test can send real mail."""
+
+    def __init__(self, *args, **kwargs):
+        import smtplib
+
+        raise smtplib.SMTPAuthenticationError(
+            530, b"tests must not open real SMTP connections; mock send_email or smtplib"
+        )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_smtp(monkeypatch):
+    """Block real SMTP in every test. Tests that need SMTP patch it with their own fake."""
+    import smtplib
+
+    monkeypatch.setattr(smtplib, "SMTP", _BlockedSMTP)
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _BlockedSMTP)
+    yield
