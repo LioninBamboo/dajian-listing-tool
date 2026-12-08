@@ -298,11 +298,17 @@ def check_listing_metadata(
             }
         )
 
+    candidate_aspects = dict(live_aspects or {})
+    # Tools/Motors categories carry the material as "Main Material"; it
+    # satisfies the GIGA Main Material check when "Material" is absent
+    # (189035613750 / W465P310051 was flagged live=missing).
+    if not candidate_aspects.get("Material") and candidate_aspects.get("Main Material"):
+        candidate_aspects["Material"] = candidate_aspects["Main Material"]
     mismatches = find_source_parameter_mismatches(
         source_attributes=listing.attributes,
         source_title=listing.title,
         source_description=listing.source_description,
-        candidate_aspects=live_aspects or {},
+        candidate_aspects=candidate_aspects,
         category_id=live_category_id,
         aspect_metadata_available=False,
     )

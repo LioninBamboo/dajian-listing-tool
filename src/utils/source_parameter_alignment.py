@@ -134,6 +134,8 @@ def normalize_material_compare_text(value: Any) -> str:
         return ""
     text = re.sub(r"\s*([+,/&])\s*", r"\1", text)
     text = re.sub(r"\s+\band\b\s+", "&", text)
+    # US/UK spelling of the same metal, not an alias: "Aluminium" == "Aluminum".
+    text = re.sub(r"\baluminium\b", "aluminum", text)
     return text
 
 

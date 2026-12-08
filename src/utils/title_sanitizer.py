@@ -191,6 +191,36 @@ def _strip_dangling_trailing_connectors(title: str) -> str:
     return " ".join(words).strip(" -:|_/.,")
 
 
+# Truncation endings the audit flags as ``incomplete_title`` (…Smoker with /
+# …Planter for / …Fence Corner A / …Large Dogs Up).  Dimension endings such as
+# "… 80x60 in" are complete and excluded.
+_DANGLING_TRAILING_RE = re.compile(
+    r"[\s\-:|_/.,]*\b(?:with|for|and|to|of|a|an|the|featuring\s+a|end\s+of|up)\s*$|\s*&\s*$",
+    re.IGNORECASE,
+)
+_DIMENSION_ENDING_RE = re.compile(r"\d\s*(?:in|cm|ft|mm|lbs?)\.?\s*$", re.IGNORECASE)
+
+
+def title_has_dangling_trailing_connector(title: str) -> bool:
+    """True when the title ends with a connector/fragment left by truncation."""
+    text = str(title or "")
+    return bool(_DANGLING_TRAILING_RE.search(text)) and not _DIMENSION_ENDING_RE.search(text)
+
+
+def strip_dangling_trailing_connectors(title: str) -> str:
+    """Trim trailing connectors exactly as ``title_has_dangling_trailing_connector`` defines them."""
+    cleaned = _normalize_title_text(title)
+    for _ in range(6):
+        if not title_has_dangling_trailing_connector(cleaned):
+            break
+        candidate = _DANGLING_TRAILING_RE.sub("", cleaned)
+        candidate = _normalize_title_text(candidate).strip(" -:|_/.,&")
+        if not candidate:
+            break
+        cleaned = candidate
+    return cleaned
+
+
 def _drop_last_title_token(title: str) -> str:
     normalized = _normalize_title_text(title)
     if " " not in normalized:
@@ -366,6 +396,10 @@ def normalize_listing_title_for_ebay(
         candidate = _strip_dangling_trailing_connectors(_drop_last_title_token(cleaned))
         if candidate:
             cleaned = candidate
+
+    # The audit flags short titles ending "…with" / "…Corner A" too; trimming
+    # only over-length titles left that fix a daily no-op.
+    cleaned = strip_dangling_trailing_connectors(cleaned)
 
     cleaned = _normalize_title_text(cleaned).strip(" -:|_/.,")
     return cleaned, bool(sanitized_changed or cleaned != _normalize_title_text(title))

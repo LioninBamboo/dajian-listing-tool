@@ -113,6 +113,7 @@ from src.utils.publish_autofix import (
     source_combined_aspect_keys,
 )
 from src.utils.html_truncator import smart_truncate_html
+from src.utils.description_sentence_edit import remove_claim_from_description
 from src.utils.listing_quality_gate import (
     classify_listing_profile,
     expected_store_brand,
@@ -122,6 +123,7 @@ from src.utils.listing_quality_gate import (
     infer_source_assembly_status,
     is_store_brand_placeholder,
     rewrite_assembly_copy,
+    rewrite_assembly_copy_by_sentence,
     sanitize_generated_description_html,
 )
 from src.services.vehicle_compatibility import (
@@ -141,6 +143,7 @@ from src.utils.source_parameter_alignment import find_source_parameter_mismatche
 from src.utils.title_sanitizer import (
     normalize_listing_title_for_ebay,
     sanitize_listing_title,
+    title_has_dangling_trailing_connector,
     title_has_incomplete_trailing_fragment,
 )
 from src.clients.real_ebay_client import lookup_stored_video_id
@@ -805,21 +808,6 @@ def _find_matching_labels(text: str, pattern_map: dict[str, tuple[str, ...]]) ->
         if any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in patterns):
             matches.append(label)
     return matches
-
-
-def _remove_html_blocks_containing(description: str, patterns: tuple[str, ...]) -> str:
-    if not description:
-        return description
-
-    combined = "(?:" + "|".join(patterns) + ")"
-    for tag in ("li", "p", "tr"):
-        description = re.sub(
-            rf"<{tag}\b[^>]*>.*?{combined}.*?</{tag}>",
-            "",
-            description,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-    return description
 
 
 def extract_validated_numeric_aspect(aspects, key, *, max_value):
@@ -1848,9 +1836,7 @@ def audit_single_product(
     #    connector-word ending (…Table for / …Center with / …End of). The
     #    latter caught 7 of 8 real truncations the fragment detector missed
     #    (2026-07-14 W6018 sweep). Exclude dimension endings ("… 80x60 in").
-    _title_dangling = bool(
-        re.search(r"\b(with|for|and|to|of|a|an|the|&|featuring a|end of|up)\s*$", opt_title or "", re.I)
-    ) and not re.search(r"\d\s*(in|cm|ft|mm|lbs?)\.?\s*$", opt_title or "", re.I)
+    _title_dangling = title_has_dangling_trailing_connector(opt_title or "")
     if title_has_incomplete_trailing_fragment(opt_title, source_title=title or "") or _title_dangling:
         issues.append({
             "type": "incomplete_title",
@@ -3486,7 +3472,14 @@ def fix_listing_on_ebay(
                 results.append(f"ERROR: Failed to remove stale live eBay videoIds for {sku}")
             continue
         if key == "__assembly_desc_update__":
-            updated_description = rewrite_assembly_copy(description, value)
+            # Sentence-level, fail-closed rewrite: in-place phrase swaps
+            # produced "requires assembly, just unbox and use" (W1151P500000).
+            updated_description = rewrite_assembly_copy_by_sentence(description, value)
+            if updated_description is None:
+                return results + [
+                    f"ERROR [{sku}]: assembly wording could not be rewritten cleanly "
+                    f"to Assembly Required={value}; listing skipped, no write attempted"
+                ]
             if updated_description != description:
                 description = updated_description
                 description_changed = True
@@ -3909,7 +3902,14 @@ def fix_listing_on_ebay(
                     title_changed = True
                     results.append(f"Title removed claim violation: {claim_text}")
 
-                new_description = re.sub(claim_pattern, "", description, flags=re.IGNORECASE)
+                # Remove the claim at list-item / sentence level; a bare
+                # re.sub left "It is , , and moisture-resistant".
+                new_description = remove_claim_from_description(description, [claim_pattern])
+                if new_description is None:
+                    return results + [
+                        f"ERROR [{sku}]: claim '{claim_text}' could not be removed from the "
+                        "description cleanly; listing skipped, no write attempted"
+                    ]
                 if new_description != description:
                     description = new_description
                     description_changed = True
@@ -4092,10 +4092,15 @@ def fix_listing_on_ebay(
                 title = new_title
                 title_changed = True
                 results.append(f"Title cushion references removed: {title}")
-            new_description = _remove_html_blocks_containing(description, CUSHION_PATTERNS)
-            new_description = re.sub(r"\bwith\s+cushions?\b", "", new_description, flags=re.IGNORECASE)
-            new_description = re.sub(r"\bcushions?\b", "", new_description, flags=re.IGNORECASE)
-            new_description = re.sub(r"\s+", " ", new_description)
+            # Drop only the sentences that claim cushions/upholstery (e.g. the
+            # conversion_copy template line).  Removing every <li>/<p> block
+            # that mentioned a pattern gutted umbrella/flagpole descriptions.
+            new_description = remove_claim_from_description(description, CUSHION_PATTERNS)
+            if new_description is None:
+                return results + [
+                    f"ERROR [{sku}]: cushion/upholstery claims could not be removed from the "
+                    "description cleanly; listing skipped, no write attempted"
+                ]
             if new_description != description:
                 description = new_description
                 description_changed = True
@@ -4108,10 +4113,14 @@ def fix_listing_on_ebay(
                     if not any(re.search(pattern, str(f), flags=re.IGNORECASE) for pattern in WEATHER_RESISTANCE_PATTERNS)
                 ]
                 aspect_changed = True
-            new_description = _remove_html_blocks_containing(description, WEATHER_RESISTANCE_PATTERNS)
-            for pattern in WEATHER_RESISTANCE_PATTERNS:
-                new_description = re.sub(pattern, "", new_description, flags=re.IGNORECASE)
-            new_description = re.sub(r"\s+", " ", new_description)
+            # List-item / sentence-level removal (whole <li>/<p> blocks used
+            # to be deleted, then leftover words stripped in place).
+            new_description = remove_claim_from_description(description, WEATHER_RESISTANCE_PATTERNS)
+            if new_description is None:
+                return results + [
+                    f"ERROR [{sku}]: weather-resistance claims could not be removed from the "
+                    "description cleanly; listing skipped, no write attempted"
+                ]
             if new_description != description:
                 description = new_description
                 description_changed = True
@@ -4352,7 +4361,11 @@ def fix_listing_on_ebay(
             if len(compressed) <= 4000:
                 inventory_description = compressed
             else:
-                inventory_description = smart_truncate_html(description, max_length=4000, min_length=3600)
+                # inventory_item.product.description is capped at 4000 chars
+                # (the offer listingDescription keeps the full copy).  Truncate
+                # the compressed HTML: feeding the uncompressed description
+                # spent the budget on whitespace and cut 500-630 extra chars.
+                inventory_description = smart_truncate_html(compressed, max_length=4000, min_length=3600)
             product_only_update = not category_changed and compatibility_payload is None and not image_restore_requested
             if product_only_update:
                 _, _, aspects = _put_inventory_product_only(ebay_client, sku, title, inventory_description, aspects)
