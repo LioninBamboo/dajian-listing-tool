@@ -2688,7 +2688,11 @@ def test_fix_listing_removes_n767_style_semantic_hallucinations(monkeypatch):
     assert "UV-" not in captured["description"]
     assert "Water-Resistant" not in captured["description"]
     assert "Five-position" not in captured["description"]
-    assert "Prepare to elevate your outdoor setting this summer" in captured["description"]
+    # Claims are removed sentence by sentence, so the unaffected bullets stay
+    # (previously every block was deleted and the raw source copy restored).
+    assert "Premium Solid Wood+MDF Construction" in captured["description"]
+    assert "seamlessly shift from upright reading posture" in captured["description"]
+    assert "cushion" not in captured["description"].lower()
     assert "SPECIFICATIONS" in captured["description"]
     assert captured["aspects"]["Material"] == ["Solid Wood+MDF"]
     assert captured["aspects"]["Frame Material"] == ["Solid Wood+MDF"]
