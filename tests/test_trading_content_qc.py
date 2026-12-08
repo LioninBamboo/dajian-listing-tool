@@ -812,3 +812,43 @@ def test_check_listing_metadata_ignores_equivalent_material_spellings():
         live_category_id="179513",
     )
     assert issues == []
+
+
+def test_check_listing_metadata_accepts_main_material_for_material_source_check():
+    # 189035613750 / W465P310051: the live listing carries "Main Material",
+    # not "Material"; it was falsely flagged live=missing.
+    listing = qc.PublishedListing(
+        sku="W465P310051",
+        listing_id="189035613750",
+        title="10in Single Bevel Double Speed Sliding Miter Saw",
+        source_description="Sliding miter saw.",
+        attributes={"Main Material": "Steel"},
+        specs={},
+        aspects={},
+    )
+    issues = qc.check_listing_metadata(
+        listing,
+        live_title="10in Single Bevel Double Speed Sliding Miter Saw",
+        live_aspects={"Main Material": ["Steel"]},
+        live_category_id="184722",
+    )
+    assert issues == []
+
+
+def test_check_listing_metadata_still_flags_wrong_main_material():
+    listing = qc.PublishedListing(
+        sku="TOOL-3",
+        listing_id="189000000001",
+        title="Floor Jack",
+        source_description="Floor jack.",
+        attributes={"Main Material": "Steel"},
+        specs={},
+        aspects={},
+    )
+    issues = qc.check_listing_metadata(
+        listing,
+        live_title="Floor Jack",
+        live_aspects={"Main Material": ["Plastic"]},
+        live_category_id="179513",
+    )
+    assert [i["code"] for i in issues] == ["source_aspect_mismatch"]
