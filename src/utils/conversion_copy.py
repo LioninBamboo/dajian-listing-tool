@@ -178,6 +178,29 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
     return None
 
 
+def _plain_fact_bullets(aspects: Mapping, attrs: Mapping, specs: Mapping) -> list[str]:
+    """Short factual lines (no marketing wrapper) from aspects / supplier data."""
+    facts: list[str] = []
+
+    def _real(value: str) -> str:
+        v = _clean(value)
+        return "" if re.fullmatch(r"(?i)n/?a|none|unknown|does not apply|not (?:specified|applicable).*", v) else v
+
+    material = _real(_aspect_or_attr(aspects, attrs, specs, "Material", "Main Material", "Upholstery Fabric", "Fabric Type"))
+    if material:
+        facts.append(f"Material: {material}.")
+    color = _real(_aspect_or_attr(aspects, attrs, specs, "Color", "Main Color", "Finish"))
+    if color:
+        facts.append(f"Color: {color}.")
+    dims = []
+    for key in ("Item Length", "Item Width", "Item Height"):
+        m = re.search(r"\d+(?:\.\d+)?", _aspect_or_attr(aspects, attrs, specs, key))
+        dims.append(m.group(0) if m else "")
+    if all(dims):
+        facts.append(f"Overall size: about {dims[0]} x {dims[1]} x {dims[2]} in (L x W x H).")
+    return facts
+
+
 def build_conversion_feature_bullets(
     *,
     title: str = "",
@@ -188,15 +211,17 @@ def build_conversion_feature_bullets(
     characteristics: list[str] | None = None,
     limit: int = 6,
 ) -> list[str]:
-    """Return 4–6 conversion-focused English feature bullets."""
+    """Return up to ``limit`` product-grounded English feature bullets.
+
+    May return fewer than four, or none, when the source has nothing to say;
+    callers must not pad the list with generic copy.
+    """
     from scripts.audit_fix_active_listings import extract_source_feature_bullets, strip_html_text
-    from src.services.auto_technical_prompt import is_tool_product
 
     attrs = dict(attributes or {})
     specs = dict(specs or {})
     aspects = dict(aspects or {})
     label = _product_label(title, aspects)
-    is_tool = is_tool_product(title or "", source_description or "", attributes=attrs, specs=specs)
     bullets: list[str] = []
     seen: set[str] = set()
 
@@ -240,92 +265,28 @@ def build_conversion_feature_bullets(
             break
         _add(_expand_token(tok, label=label, title=title or ""))
 
-    # 3) Grounded product facts → benefit lines
-    material = _aspect_or_attr(aspects, attrs, specs, "Material", "Main Material", "Upholstery Fabric", "Fabric Type")
-    color = _aspect_or_attr(aspects, attrs, specs, "Color", "Main Color", "Finish")
-    length = _aspect_or_attr(aspects, attrs, specs, "Item Length")
-    width = _aspect_or_attr(aspects, attrs, specs, "Item Width")
-    height = _aspect_or_attr(aspects, attrs, specs, "Item Height")
-    assembly = _aspect_or_attr(aspects, attrs, specs, "Assembly Required") or ""
-    weight_cap = _aspect_or_attr(aspects, attrs, specs, "Weight Capacity", "Maximum Weight Capacity", "Load Capacity")
-
-    if material and len(bullets) < limit:
-        if is_tool:
-            _add(
-                f"Constructed from {_clean(material).lower()}, this {label} is built to handle demanding workshop and garage tasks."
-            )
-        else:
-            _add(
-                f"Finished in {_clean(material).lower()}, this {label} brings a polished look that pairs easily with modern or classic décor."
-            )
-    if length and len(bullets) < limit:
-        ln = re.search(r"(\d+(?:\.\d+)?)", length)
-        if ln:
-            if is_tool:
-                _add(
-                    f"Sized at approximately {ln.group(1)} inches in overall length for practical leverage and clean workspace organization."
-                )
-            else:
-                _add(
-                    f"At about {ln.group(1)} inches long, it is sized to make a clear visual impact without overwhelming the room."
-                )
-    if weight_cap and len(bullets) < limit:
-        if is_tool:
-            _add(
-                f"Rated up to {_clean(weight_cap)} to support heavy workshop loads and dependable everyday operation."
-            )
-        else:
-            _add(
-                f"Built for real daily use with a weight capacity of {_clean(weight_cap)}, so the family can sit and rely on it confidently."
-            )
-    if assembly:
-        al = assembly.lower()
-        if al.startswith("no") and len(bullets) < limit:
-            _add(
-                f"Minimal assembly keeps setup stress-free—place this {label} and start using it almost immediately."
-            )
-        elif al.startswith("yes") and len(bullets) < limit:
-            _add(
-                "Assembly stays approachable for most DIYers with included hardware and step-by-step guidance."
-            )
-    if color and len(bullets) < limit and not is_tool:
-        _add(
-            f"The {_clean(color).lower()} finish coordinates with popular palettes so styling the space feels effortless."
-        )
-
-    # 4) Title-driven fallbacks so we never ship a single soup bullet
-    title_l = (title or "").lower()
-    if "storage" in title_l and len(bullets) < limit:
-        _add("Integrated storage options help hide clutter while keeping frequently used items within reach.")
-    if any(k in title_l for k in ("ottoman", "bench", "seat")) and len(bullets) < limit and not is_tool:
-        _add(
-            f"Comfortable seating height makes this {label} practical for putting on shoes, hosting guests, or adding extra perches."
-        )
-    if any(k in title_l for k in ("mirror", "vanity")) and len(bullets) < limit:
-        _add("A clean reflective surface supports daily routines and brightens the wall it hangs or stands against.")
-    if any(k in title_l for k in ("table", "desk", "nightstand", "end table")) and len(bullets) < limit and not is_tool:
-        _add("A stable surface is ready for lamps, books, devices, and décor without looking bulky.")
-
-    # Guarantee minimum 4 solid bullets
-    fallbacks = (
-        [
-            f"Engineered as a practical {label} suited for garage, shop, and jobsite workflows.",
-            "Clean layout and straightforward operation help reduce setup time and keep your workspace efficient.",
-            "Built for repeatable everyday reliability—ready to go to work right out of the box.",
-            "Backed by AquaVerve’s commitment to dependable hardware and clear, accurate specifications.",
-        ]
-        if is_tool
-        else [
-            f"Designed as a high-utility {label} that improves how the room looks and works every day.",
-            "Clean lines and balanced proportions help the piece photograph well and blend into real homes—not just showrooms.",
-            "Practical details reduce daily friction so you get more value from the purchase long after unboxing.",
-            "Pairs with AquaVerve’s focus on premium home furnishings: style you notice, function you use.",
-        ]
+    # 3) Grounded product facts. The old code wrapped material / length / color
+    # / assembly in marketing sentences ("brings a polished look that pairs
+    # easily with modern or classic décor", "sized to make a clear visual
+    # impact without overwhelming the room", "minimal assembly keeps setup
+    # stress-free", ...) and padded to four bullets with generic fallbacks
+    # ("photograph well", "reduce daily friction", a hard-coded AquaVerve
+    # line). Those read identically on every product, landed on outdoor
+    # chairs and tools, and claimed things the source never said. Facts are
+    # now stated plainly, and only to top up a list the source left short.
+    weight_cap = _aspect_or_attr(
+        aspects, attrs, specs, "Weight Capacity", "Maximum Weight Capacity", "Load Capacity"
     )
-    for fb in fallbacks:
-        if len(bullets) >= max(4, min(limit, 6)):
-            break
-        _add(fb)
+    if weight_cap and len(bullets) < limit:
+        _add(f"Rated for a weight capacity of {_clean(weight_cap)}.")
+
+    if len(bullets) < 3:
+        for fact in _plain_fact_bullets(aspects, attrs, specs):
+            if len(bullets) >= limit:
+                break
+            if fact.casefold() not in seen:
+                seen.add(fact.casefold())
+                bullets.append(fact)
 
     return bullets[:limit]
 
