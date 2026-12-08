@@ -103,7 +103,27 @@ def _is_upholstered_furniture(title: str, label: str) -> bool:
     return bool(_UPHOLSTERED_FURNITURE_RE.search(f"{title or ''} {label or ''}"))
 
 
-def _expand_token(token: str, *, label: str, title: str) -> str | None:
+# Seating the "sit" / "seating" sentences may describe ("armchair" has no word
+# boundary before "chair", so the chair alternative is unanchored).
+_SEATING_RE = re.compile(
+    r"\b(?:sofa|couch|loveseat|sectional|futon|chaise|recliner|ottoman|pouf|bench|stool|settee|"
+    r"daybed|rocker|glider|swing)s?\b|chairs?\b",
+    re.IGNORECASE,
+)
+_BED_FOOT_RE = re.compile(r"\b(?:bench|ottoman|trunk|blanket\s+(?:chest|box))(?:es|s)?\b", re.IGNORECASE)
+_SLEEPER_RE = re.compile(r"\b(?:sofa|couch|futon|sleeper|daybed|loveseat)s?\b", re.IGNORECASE)
+
+
+def _assembly_value(text: str) -> str:
+    t = _clean(text).lower()
+    if t.startswith("no"):
+        return "no"
+    if t.startswith("yes"):
+        return "yes"
+    return ""
+
+
+def _expand_token(token: str, *, label: str, title: str, assembly: str = "") -> str | None:
     t = _clean(token).lower()
     if not t or len(t) < 3:
         return None
@@ -118,7 +138,7 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
          r"fully\s*assembled|ready\s*to\s*use",
          f"Arrives ready to enjoy with little to no assembly so you can place and use this {label} the same day."),
         (r"easy\s*to\s*assemble|easy\s*assembly|assembly",
-         f"Assembly is straightforward—most homes set up this {label} quickly with the included hardware and clear instructions."),
+         f"Assembly is straightforward, so most homes can set up this {label} quickly."),
         (r"storage|drawer|compartment|cubby",
          f"Thoughtful storage keeps everyday essentials organized so the top surface stays clean and usable."),
         (_UPHOLSTERY_TOKEN_PATTERN,
@@ -158,11 +178,31 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
         (r"waterproof|water\s*resist|scratch|stain",
          f"Practical surface performance stands up better to daily life so the piece stays looking newer longer."),
     ]
+    product = f"{title or ''} {label or ''}"
+    is_seating = bool(_SEATING_RE.search(product))
+    assembly = _assembly_value(assembly)
     for pat, sentence in rules:
         if re.search(pat, t, re.I):
             if pat == _UPHOLSTERY_TOKEN_PATTERN and not _is_upholstered_furniture(title, label):
                 # "fabric" on an umbrella canopy or a flag is not upholstery.
                 continue
+            # Each sentence below describes a specific kind of product or an
+            # assembly state; a supplier tag alone ("multi-purpose", "king size",
+            # "assembly") is not enough. 2026-12-08: these landed on luggage,
+            # grills, rakes and no-assembly planters.
+            if sentence.startswith("Arrives ready to enjoy") and assembly == "yes":
+                return None
+            if sentence.startswith("Assembly is straightforward") and assembly == "no":
+                return None
+            if sentence.startswith(("A versatile design works as seating", "Supportive armrest",
+                                    "Smooth motion features")) and not is_seating:
+                return None
+            if sentence.startswith("Padded comfort makes") and not is_seating:
+                return None
+            if sentence.startswith("Sized to sit beautifully at the foot of a bed") and not _BED_FOOT_RE.search(product):
+                return None
+            if sentence.startswith("Flexible design adapts to daily lounging") and not _SLEEPER_RE.search(product):
+                return None
             return sentence
     # Generic benefit from a readable phrase
     if len(_words(token)) >= 3 and not _is_keyword_soup(token):
@@ -172,9 +212,9 @@ def _expand_token(token: str, *, label: str, title: str) -> str | None:
         if not phrase.endswith("."):
             phrase += "."
         return phrase
-    if len(_words(token)) <= 3:
-        nice = _clean(token)
-        return f"Designed with {nice.lower()} in mind to improve everyday comfort and usability."
+    # Short bare tags ("armrest", "red+black", "welding reel") used to become
+    # "Designed with <tag> in mind to improve everyday comfort and usability." -
+    # filler that says nothing and read badly on tools. Drop them instead.
     return None
 
 
@@ -222,6 +262,7 @@ def build_conversion_feature_bullets(
     specs = dict(specs or {})
     aspects = dict(aspects or {})
     label = _product_label(title, aspects)
+    assembly = _aspect_or_attr(aspects, attrs, specs, "Assembly Required")
     bullets: list[str] = []
     seen: set[str] = set()
 
@@ -263,7 +304,7 @@ def build_conversion_feature_bullets(
     for tok in raw_tokens:
         if len(bullets) >= limit:
             break
-        _add(_expand_token(tok, label=label, title=title or ""))
+        _add(_expand_token(tok, label=label, title=title or "", assembly=assembly))
 
     # 3) Grounded product facts. The old code wrapped material / length / color
     # / assembly in marketing sentences ("brings a polished look that pairs
