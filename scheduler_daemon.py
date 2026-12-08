@@ -88,7 +88,9 @@ TASK_TIMEOUT = {
     'source_aspect_autofix': 7200,   # 2小时 (定向写回,逐 SKU live 调用)
     'missing_video_autofix': 7200,   # 2小时 (限量视频上传/挂接)
     'daily_tasks': 14400,      # 4小时 (周一/周四全库调价常超过 3h)
-    'ops_daily': 1800,         # 30分钟 (子店: 库存同步 + 幽灵缺货恢复)
+    # 子店: 库存同步 + 幽灵缺货恢复. 数量对齐(5b25466)每笔写入约 13s;
+    # 2026-12-07 GrovePop 首日 ~270 笔在 1800s 被杀, 只完成 143 笔。
+    'ops_daily': 5400,         # 90分钟
     'auto_analyze': 3600,      # 1小时
     'smart_reprice': 7200,     # 2小时
     'ad_restore': 3600,        # 1小时
