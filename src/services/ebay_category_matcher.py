@@ -145,6 +145,10 @@ class EbayCategoryMatcher:
                 title_lower,
             )
             is not None
+            or (
+                re.search(r"\btable\b", title_lower) is not None
+                and re.search(r"\bfor\s+(?:the\s+|a\s+)?(?:couch|sofa)\b", title_lower) is not None
+            )
             or re.search(r"\b(?:sofa|couch)\s+side\b", title_lower) is not None
         )
         primary_noun = primary_product_noun(title_lower)
@@ -1652,12 +1656,23 @@ class EbayCategoryMatcher:
             if cid not in allowed_plant_stand_categories:
                 return False
 
-        if any(
-            kw in title_lower
-            for kw in ("dump cart", "wheelbarrow", "tow behind", "hauling", "cart trailer", "garden cart")
-        ) or (
-            re.search(r"\bwagon\b", title_lower) is not None
-            and "wagon wheel" not in title_lower
+        if (
+            any(
+                kw in title_lower
+                for kw in ("dump cart", "wheelbarrow", "tow behind", "hauling", "cart trailer", "garden cart")
+            )
+            or re.search(r"\bwagon\b", title_lower) is not None
+        ) and not any(
+            ex in title_lower
+            for ex in (
+                "wagon wheel",
+                "wagon planter",
+                "wagon flower",
+                "flower planter",
+                "planter box",
+                "wagon stroller",
+                "stroller wagon",
+            )
         ):
             if cid not in cart_categories:
                 return False
@@ -2130,9 +2145,13 @@ class EbayCategoryMatcher:
             (["deck box"], "184533", "Storage Deck Boxes"),
             (["patio umbrella", "umbrella base"], "180998", "Patio Umbrellas"),
             (["fire pit", "outdoor fireplace"], "85916", "Fire Pits"),
-            (["plant stand", "pedestal", "roman column", "pillar"], "29514", "Plant Stands"),
+            # ==================== TOOLS & WORKSHOP ====================
+            (["draw knife", "drawknife", "debarking tool", "log debarking"], "178973", "Cutting Tools"),
+            (["pipe bender", "tube bender", "compact bender", "metal tubing bender", "rebar bender"], "303", "Other Hand Tools"),
+            (["work stand", "folding work stand", "sawhorse", "saw horse"], "43593", "Jacks, Stands & Sawhorses"),
+            (["urn planter", "pedestal planter", "flower pot planter", "planter statue"], "20518", "Baskets, Pots, Window Boxes & Saucers"),
+            (["plant stand", "plant pedestal", "garden pedestal", "display pedestal", "statue pedestal", "roman column", "pillar"], "29514", "Plant Stands"),
             (["solar lantern planter", "solar puppy planter", "solar dog planter"], "29511", "Ornaments & Statues"),
-            (["flower pot planter", "planter statue"], "20518", "Baskets, Pots, Window Boxes & Saucers"),
             (["statue", "sculpture", "figurine", "ornament"], "29511", "Ornaments & Statues"),
             (["planter", "flower pot"], "20518", "Baskets, Pots, Window Boxes & Saucers"),
             (["greenhouse", "potting bench"], "139939", "Greenhouses"),
