@@ -864,9 +864,12 @@ class _PriceGuardErrorResult(str):
 
 
 PRICE_GUARD_ERROR = _PriceGuardErrorResult("guard_error")
+# Guard moved the price back to the live price: nothing to write.
+PRICE_UNCHANGED = _PriceGuardErrorResult("unchanged")
 
 
-def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: str = None):
+def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: str = None,
+                      current_price: float = None):
     """Update live eBay price through the listing's write channel.
 
     Trading-channel Motors listings use ReviseFixedPriceItem. Furniture and
@@ -882,6 +885,10 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
         sent to eBay after the guard, which can be above ``new_price``.
         False on guard refusal or write failure.
         PRICE_GUARD_ERROR (false-y str "guard_error") when precheck_price raises.
+        PRICE_UNCHANGED (false-y str "unchanged") when ``current_price`` is given
+        and the guarded price equals it, so no write is sent. 2026-12-08: the
+        sales-health low-conversion cut proposed 450 cuts and the guard lifted
+        350 back to the live price; each still cost an eBay write (~6 s).
     """
     # ── 守门员: 死线 + 广告自适应 (与 InventorySyncService 共用) ──
     from src.services.repricing_guard import (
@@ -907,6 +914,14 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
     except Exception as guard_exc:
         log.error(f"  {sku}: 🚫 PRICE GUARD 异常, 拒绝改价 (fail-closed): {guard_exc}")
         return PRICE_GUARD_ERROR
+
+    if current_price is not None:
+        try:
+            if abs(float(new_price) - float(current_price)) < 0.005:
+                log.info(f"  {sku}: 护栏后价格 = 当前价 ${float(current_price):.2f}，无需写入")
+                return PRICE_UNCHANGED
+        except (TypeError, ValueError):
+            pass
 
     if reprice_write_channel(expected_listing_id) == "trading":
         if update_trading_price(oauth, sku, new_price, expected_listing_id):
