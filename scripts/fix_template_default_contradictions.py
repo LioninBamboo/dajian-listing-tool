@@ -70,7 +70,9 @@ BATCHES = {
 
 # Category moves (batch "c"): products listed in a wrong category, carrying that
 # category's template aspects.  Per SKU: target leaf, aspects to drop, aspects to set.
-_GLUE = {"category": ("183124", "Glue Guns & Sticks"), "drop": ["Set Includes", "Shape"],
+# 183124 (Crafts meta) was tried 2026-12-08: offer PUT 400, buyer category stayed 38204.
+# 260165 is the Home & Garden > Power Tools > Glue Guns leaf (same meta as the move that worked).
+_GLUE = {"category": ("260165", "Glue Guns"), "drop": ["Set Includes", "Shape"],
          "set": {}, "evidence": "hot glue gun listed in Coffee Tables (offer already 183124, never republished)"}
 _BED_DROP = ["Size", "Compatible Mattress Size", "Mattress Included", "Product Line"]
 _BED = {"category": ("20518", "Baskets, Pots, Window Boxes & Saucers"), "drop": _BED_DROP,
@@ -167,6 +169,16 @@ def run_category_moves(root: Path, args) -> int:
         _put_inventory_snapshot,
     )
 
+    import importlib.util
+    import time
+
+    spec = importlib.util.spec_from_file_location(
+        "_scan_tda", Path(__file__).resolve().parent / "scan_template_default_aspects.py")
+    scan_mod = importlib.util.module_from_spec(spec)
+    sys.modules["_scan_tda"] = scan_mod
+    spec.loader.exec_module(scan_mod)
+    trading = scan_mod.ReadOnlyTrading(root)
+
     db_path = root / "ebay_collection.db"
     ro = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
     ro.row_factory = sqlite3.Row
@@ -206,7 +218,10 @@ def run_category_moves(root: Path, args) -> int:
         rec["desc_replace"] = []
         for old_txt, new_txt in move.get("desc_replace", []):
             if old_txt not in offer_desc:
-                rec["problems"].append(f"offer description lacks {old_txt[:50]!r}")
+                if new_txt in offer_desc:
+                    rec.setdefault("desc_already_done", []).append(new_txt)
+                else:
+                    rec["problems"].append(f"offer description lacks {old_txt[:50]!r}")
                 continue
             rec["desc_replace"].append({"old": old_txt, "new": new_txt, "offer_hits": offer_desc.count(old_txt),
                                         "inventory_hits": inv_desc.count(old_txt)})
@@ -229,11 +244,13 @@ def run_category_moves(root: Path, args) -> int:
             new_inv["product"]["description"] = new_inv_desc
         old_offer_cat = offer.get("categoryId")
         try:
-            resp = _put_inventory_snapshot(ebay, sku, new_inv)
-            if getattr(resp, "status_code", 0) not in (200, 204):
-                raise RuntimeError(f"inventory PUT {resp.status_code}: {resp.text[:200]}")
+            # Offer category first: eBay validates the inventory PUT against the
+            # offer's current category (Bed Frames demanded Compatible Mattress Size).
             if not ebay.update_offer_category(offer["offerId"], cat_id, listing_description=new_offer_desc):
                 raise RuntimeError("offer category update failed")
+            resp = _put_inventory_snapshot(ebay, sku, new_inv)
+            if getattr(resp, "status_code", 0) not in (200, 204):
+                raise RuntimeError(f"inventory PUT {resp.status_code}: {resp.text[:300]}")
             _publish_offer_checked(ebay, offer["offerId"])
             inv2, off2 = _fetch_live_listing_context(ebay, sku, expected_listing_id=row["listing_id"])
             after = ((inv2 or {}).get("product") or {}).get("aspects") or {}
@@ -242,6 +259,16 @@ def run_category_moves(root: Path, args) -> int:
                 raise RuntimeError(f"read back aspects differ on {diff}")
             if str((off2 or {}).get("categoryId")) != cat_id:
                 raise RuntimeError(f"read back offer category {(off2 or {}).get('categoryId')}")
+            # Buyer view: the offer can say the new leaf while the listing stays put.
+            buyer_cat = None
+            for _ in range(4):
+                buyer_cat = (trading.get_item(str(row["listing_id"])) or {}).get("category_id")
+                if str(buyer_cat) == cat_id:
+                    break
+                time.sleep(10)
+            rec["buyer_category_after"] = buyer_cat
+            if str(buyer_cat) != cat_id:
+                raise RuntimeError(f"buyer-facing category still {buyer_cat} after publish")
             live_desc = (off2 or {}).get("listingDescription") or ""
             for item in rec["desc_replace"]:
                 if item["old"] in live_desc or item["new"] not in live_desc:
@@ -255,6 +282,7 @@ def run_category_moves(root: Path, args) -> int:
             except Exception:
                 pass
             rec["result"] = f"ROLLED_BACK: {exc}"
+            print(f"[{sku}] {rec['result']}", file=sys.stderr, flush=True)
             continue
         rw = sqlite3.connect(str(db_path))
         opt["categoryId"] = cat_id
@@ -274,10 +302,11 @@ def run_category_moves(root: Path, args) -> int:
         rw.close()
         rec["result"] = "DONE"
 
-    print(json.dumps(report, ensure_ascii=False, indent=1))
     if args.apply:
         backup_dir.mkdir(parents=True, exist_ok=True)
         (backup_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    # ASCII-safe: a GBK console must not crash the run after live writes.
+    print(json.dumps(report, ensure_ascii=True, indent=1))
     return 0
 
 
@@ -438,6 +467,7 @@ def main() -> int:
             except Exception:
                 pass
             rec["result"] = f"ROLLED_BACK: {exc}"
+            print(f"[{sku}] {rec['result']}", file=sys.stderr, flush=True)
             continue
         rw = sqlite3.connect(str(db_path))
         db_aspects = opt.setdefault("aspects", {})
@@ -458,10 +488,11 @@ def main() -> int:
         rw.close()
         rec["result"] = "DONE"
 
-    print(json.dumps(report, ensure_ascii=False, indent=1))
     if args.apply:
         backup_dir.mkdir(parents=True, exist_ok=True)
         (backup_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    # ASCII-safe: a GBK console must not crash the run after live writes.
+    print(json.dumps(report, ensure_ascii=True, indent=1))
     return 0
 
 
