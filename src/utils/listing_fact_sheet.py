@@ -551,7 +551,9 @@ _COUNT_WORD_NUMBERS: dict[str, int] = {
 }
 
 _COUNT_DIMENSION_UNIT = (
-    r"(?:inch(?:es)?|in\.?|\"|”|cm|mm|ft|feet|lbs?|pounds?|kg|kilograms?)"
+    r"(?:inch(?:es)?|in\.?|\"|”|cm|mm|ft|feet|lbs?|pounds?|kg|kilograms?|"
+    # Engine / electrical / volume units: "52cc ... Chain", "8500 RPM Guide Bar".
+    r"cc|rpm|volts?|watts?|kw|hp|mah|gal(?:lons?)?|oz|qt|ml|lit(?:er|re)s?|°|deg(?:rees?)?)"
 )
 
 # Standard US mattress occupancy. Only sizes with an unambiguous count are
@@ -779,7 +781,26 @@ def _noun_count_terms(noun: str) -> tuple[str, ...]:
     }.get(noun_key, (noun_key, noun_key + "s"))
 
 
-def parse_noun_count(text: str, noun: str) -> int | None:
+def _is_code_number(hay: str, start: int, end: int) -> bool:
+    """True when the digits at ``hay[start:end]`` are part of a SKU / MPN code.
+
+    2026-12-08: "MPN: N842P491825N  Chair ..." parsed as 842 chairs,
+    "(Grey+PU)W115181773  Product Features  Chair" as 115181773 chairs and
+    "MPN: CPS007-32-S  Chair" as 32 chairs. A count is never glued to a letter
+    in front ("N842"), never a dash segment of a code ("007-32"), and never
+    followed by a letter and more digits ("842P49").
+    """
+    before = hay[start - 1] if start > 0 else ""
+    if before.isalpha():
+        return True
+    if before == "-" and start > 1 and hay[start - 2].isalnum():
+        return True
+    if re.match(r"[A-Za-z]+\d", hay[end:end + 12]):
+        return True
+    return False
+
+
+def parse_noun_count(text: str, noun: str, *, singular_fallback: bool = True) -> int | None:
     """Extract an explicit count for ``noun``, or None when unknown/ambiguous.
 
     Plural with no number is unknown, never 1. Dimensions next to a noun are
@@ -805,12 +826,24 @@ def parse_noun_count(text: str, noun: str) -> int | None:
     for match in digit_pat.finditer(hay):
         if match.end("n") < len(hay) and hay[match.end("n")] == ".":
             continue
+        if _is_code_number(hay, match.start("n"), match.end("n")):
+            continue
         between = hay[match.end("n"):match.start("noun")]
         if re.match(rf"[\s\-–]*{_COUNT_DIMENSION_UNIT}\b", between, re.IGNORECASE):
             continue
         if re.search(rf"\bof\b", between, re.IGNORECASE):
             continue
         if re.search(r"\bsided\b", between, re.IGNORECASE):
+            continue
+        # "3-seat convertible sofa bed" counts seats, not sofas.
+        if re.search(r"\b(?:seat(?:er|s)?|person|persons|people|passengers?)\b", between, re.IGNORECASE) and not re.match(
+            r"seat", match.group("noun"), re.IGNORECASE
+        ):
+            continue
+        # "Each shelf offers 3 adjustable levels" are height positions, not shelves.
+        if re.match(r"levels?$", match.group("noun"), re.IGNORECASE) and re.search(
+            r"\b(?:adjustable|height|positions?)\b", between, re.IGNORECASE
+        ):
             continue
         if re.match(r"[\s\-–]*in[\s\-–]*1\b", between, re.IGNORECASE):
             continue
@@ -864,10 +897,24 @@ def parse_noun_count(text: str, noun: str) -> int | None:
         if after_double:
             first = after_double.group(1).lower()
             noun_roots = {n.rstrip("s") for n in terms}
-            other_nouns = {"bed", "door", "sided"}
+            # "False Double Deep Drawer" is one deep drawer, not two drawers.
+            other_nouns = {"bed", "door", "sided", "deep", "layer", "layered", "wide", "size", "decker", "walled"}
             if first.rstrip("s") in other_nouns and first.rstrip("s") not in noun_roots:
                 continue
         values.append(2)
+
+    # "2 Pack Metal Garden Trellis" / "4 Pack Adjustable Support Pole": a pack
+    # count names how many of the noun ship, with up to four words between
+    # ("4PCS 8IN CASTER": a size token may sit in between).
+    pack_pat = re.compile(
+        rf"(?<![\d.A-Za-z])(?P<n>\d+)\s*-?\s*(?:pack|pk|pcs?|pieces?)\b"
+        rf"(?:[-\s]+[A-Za-z0-9][A-Za-z0-9-]*){{0,4}}?[-\s]+(?P<noun>{term_alt})(?![A-Za-z-])",
+        re.IGNORECASE,
+    )
+    for match in pack_pat.finditer(hay):
+        if re.search(r"[,;:|]", hay[match.end("n"):match.start("noun")]):
+            continue
+        values.append(int(match.group("n")))
 
     set_pat = re.compile(
         rf"\bset\s+of\s+(?P<n>\d+)\s+(?:{term_alt})\b",
@@ -898,6 +945,8 @@ def parse_noun_count(text: str, noun: str) -> int | None:
         )
     else:
         plural_pat = None
+    if not singular_fallback:
+        return None
     if singular_pat and singular_pat.search(hay) and not (plural_pat and plural_pat.search(hay)):
         # "Double Bed" is a mattress size, not a count of one bed.
         if re.search(r"\bdouble\s+beds?\b", hay, re.IGNORECASE) and any(
@@ -925,13 +974,13 @@ def parse_noun_count(text: str, noun: str) -> int | None:
     return None
 
 
-def _count_claim_in_text(count: int, noun: str, text: str) -> bool:
+def _count_claim_in_text(count: int, noun: str, text: str, *, singular_fallback: bool = True) -> bool:
     """Recognize an explicit source count, including tier/shelf wording."""
     try:
         wanted = int(count)
     except (TypeError, ValueError):
         return False
-    parsed = parse_noun_count(text, noun)
+    parsed = parse_noun_count(text, noun, singular_fallback=singular_fallback)
     if parsed == wanted:
         return True
     raw_noun = str(noun or "").lower()
@@ -988,6 +1037,15 @@ def _count_claim_in_text(count: int, noun: str, text: str) -> bool:
             continue
         return True
     return False
+
+
+def _count_is_explicit(noun: str, count: int, text: str | None) -> bool:
+    """True when ``text`` states ``count`` with a number, not only a singular mention."""
+    if text is None:
+        return True
+    if parse_noun_count(text, noun, singular_fallback=False) == count:
+        return True
+    return _count_claim_in_text(count, noun, text, singular_fallback=False)
 
 
 def _resolved_count(noun: str, sheet_count, text: str | None) -> int | None:
@@ -1181,6 +1239,21 @@ def compare_fact_sheets(
             # example, ``3-tier`` alongside a structured six-shelf field), not
             # a hallucination introduced by the listing rewrite.
             if source_text is not None and _count_claim_in_text(live_count, noun, source_text):
+                continue
+            # A side whose count only comes from "the noun appears in the
+            # singular" ("Deep Seat", "Wine Rack", "PACKAGE INCLUDES") is not a
+            # stated quantity. 2026-12-08: most of 49 CRITICAL count flags were
+            # this, and semantic_rewrite republished those listings with no change.
+            if not (_count_is_explicit(noun, live_count, live_text)
+                    and _count_is_explicit(noun, source_count, source_text)):
+                violations.append(
+                    {
+                        "claim_type": "count_unverifiable",
+                        "claim_text": f"{live_count} {noun} (source: {source_count})",
+                        "severity": "INFO",
+                        "source_evidence": str(source_count),
+                    }
+                )
                 continue
             violations.append(
                 {

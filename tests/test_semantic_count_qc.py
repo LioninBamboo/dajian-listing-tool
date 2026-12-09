@@ -168,3 +168,72 @@ def test_cached_sheet_one_without_text_corroboration_is_skipped():
         live_text="Nightstand with drawers",
     )
     assert not any(v["claim_type"] == "semantic_count" for v in violations)
+
+
+# ── 2026-12-08: 46 of 48 CRITICAL count flags on main were false ──────────
+
+
+def _sheet(counts):
+    return {"materials": [], "features": [], "counts": counts, "capacity": None,
+            "certifications": [], "dimensions": {}}
+
+
+CODE_AND_UNIT_ROWS = (
+    # digits inside SKU / MPN codes are not counts
+    ("Material: Rubber Wood  MPN: N842P491825N    Chair Included Components: Cushion", "chairs", None),
+    ("Side Chairs Set of 6 (Grey+PU)W115181773   Product Features   Chair Back", "chairs", None),
+    ("Upholstered Leather  MPN: CPS007-32-S    Chair Upholstery Material: Metal", "chairs", None),
+    # engine / speed units are not counts
+    ("Chainsaw gas 20inch ,52cc Gasoline Chain Saw for Trees", "chains", None),
+    ("Max. Engine Speed: 8500 RPM\nStandard Guide Bar: 22\"", "guide bar", None),
+    # pack counts
+    ("2 Pack Metal Garden Trellis 71\" x 19.7\"", "trellis", 2),
+    ("4 Pack Adjustable Support Pole,Steel 3rd Hand", "poles", 4),
+    ("4PCS 8IN CASTER FLAT FREE", "casters", 4),
+    # modifiers that are not the noun count
+    ("this elegantly crafted 3-seat convertible sofa bed", "sofa", None),
+    ("Each shelf offers 3 adjustable levels", "shelves", None),
+    ("[False Double Deep Drawer Design]", "drawers", None),
+)
+
+
+@pytest.mark.parametrize("text,noun,expected", CODE_AND_UNIT_ROWS)
+def test_codes_units_and_packs(text, noun, expected):
+    assert parse_noun_count(text, noun, singular_fallback=False) == expected
+
+
+def test_singular_mention_only_is_info_not_critical():
+    # Live text names "Wine Rack" once; the source says "7 wine racks".
+    violations = compare_fact_sheets(
+        _sheet({"wine racks": 7}), _sheet({"wine racks": 1}),
+        source_text="a hidden drawer, and 7 wine racks to ensure",
+        live_text="Hidden Drawer & Wine Rack: the built-in wine rack keeps bottles",
+    )
+    assert not any(v["claim_type"] == "semantic_count" for v in violations)
+    assert any(v["claim_type"] == "count_unverifiable" and v["severity"] == "INFO" for v in violations)
+
+
+def test_deep_seat_is_not_one_seat():
+    violations = compare_fact_sheets(
+        _sheet({"seats": 2}), _sheet({}),
+        source_text="Main Material: Chenille  Seats: 2 Seat",
+        live_text="[Piano Key Seat Design] The sofa's seat design draws inspiration",
+    )
+    assert not any(v["claim_type"] == "semantic_count" for v in violations)
+
+
+def test_mpn_code_does_not_create_count_mismatch():
+    violations = compare_fact_sheets(
+        _sheet({"chairs": 2}), _sheet({"chairs": 2}),
+        source_text="2 Dining Chairs Set  MPN: N842P491825N    Chair Upholstery: Fabric",
+        live_text="2-Piece Modern Dining Chairs Set  PACKAGE INCLUDES 2 x Dining Chair",
+    )
+    assert not any(v["claim_type"] == "semantic_count" for v in violations)
+
+
+def test_explicit_number_mismatch_still_critical():
+    violations = compare_fact_sheets(
+        _sheet({"wine racks": 7}), _sheet({"wine racks": 4}),
+        source_text="and 7 wine racks to ensure", live_text="with 4 wine racks for bottles",
+    )
+    assert any(v["claim_type"] == "semantic_count" and v["severity"] == "CRITICAL" for v in violations)
