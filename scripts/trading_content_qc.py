@@ -390,6 +390,9 @@ class EbayContentGateway:
             "X-EBAY-API-IAF-TOKEN": token,
             "Content-Type": "text/xml",
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call("GetItem")
         response = self.client.session.post(
             "https://api.ebay.com/ws/api.dll",
             headers=headers,

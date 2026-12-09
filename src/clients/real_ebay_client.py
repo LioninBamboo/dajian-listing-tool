@@ -1169,6 +1169,9 @@ class RealEbayClient:
             "X-EBAY-API-IAF-TOKEN": token,
             "Content-Type": "text/xml",
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call(call_name)
         return self.session.post(
             "https://api.ebay.com/ws/api.dll",
             headers=headers,
@@ -1247,6 +1250,9 @@ class RealEbayClient:
             "X-EBAY-API-IAF-TOKEN": self.oauth.get_valid_token(),
             "Content-Type": "text/xml",
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call("GetItem")
         resp = self.session.post("https://api.ebay.com/ws/api.dll", headers=headers,
                                  data=xml.encode("utf-8"), timeout=60)
         m = re.search(r"<Description>(.*?)</Description>", resp.text, re.S)
@@ -1278,6 +1284,9 @@ class RealEbayClient:
             "X-EBAY-API-IAF-TOKEN": self.oauth.get_valid_token(),
             "Content-Type": "text/xml",
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call("GetItem")
         resp = self.session.post(
             "https://api.ebay.com/ws/api.dll",
             headers=headers,
@@ -1351,6 +1360,9 @@ class RealEbayClient:
             "X-EBAY-API-IAF-TOKEN": self.oauth.get_valid_token(),
             "Content-Type": "text/xml",
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call("ReviseFixedPriceItem")
         resp = self.session.post("https://api.ebay.com/ws/api.dll", headers=headers,
                                  data=xml.encode("utf-8"), timeout=90)
         body = resp.text

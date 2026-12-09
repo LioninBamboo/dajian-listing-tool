@@ -62,6 +62,10 @@ def _profile_guard():
 
 
 def _hdr(call: str, site_id: str, token: str | None = None) -> dict[str, str]:
+    # Built once per request, right before the POST.
+    from src.utils.trading_call_meter import record_trading_call
+
+    record_trading_call(call)
     headers = {
         "X-EBAY-API-CALL-NAME": call,
         "X-EBAY-API-SITEID": str(site_id),
