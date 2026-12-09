@@ -39,10 +39,10 @@ _TOOL_CANDIDATE_RE = re.compile(
     r"\b(?:farm\s+jack|floor\s+jack|bottle\s+jack|transmission\s+jack|pallet\s+jack|"
     r"scissor\s+jack|shop\s+press|hydraulic\s+press|engine\s+stand|engine\s+hoist|"
     r"shop\s+crane|gantry\s+crane|creeper|pipe\s+bender|tube\s+bender|sandblaster|"
-    r"sand\s+blaster|saw\s*horse|router\s+table|router\s+lift|miter\s+saw\s+stand|"
+    r"sand\s+blaster|saw\s*horse|work\s+stand|router\s+table|router\s+lift|miter\s+saw\s+stand|"
     r"table\s+saw\s+stand|tool\s+chest|tool\s+cabinet|tool\s+cart|workbench|work\s+bench|"
     r"welding\s+table|welding\s+cart|air\s+compressor|torque\s+wrench|impact\s+wrench|"
-    r"bolt\s+cutter|bead\s+breaker|spring\s+compressor|drum\s+dolly|moving\s+dolly|"
+    r"bolt\s+cutter|compact\s+bender|draw\s*knife|debarking\s+tool|bead\s+breaker|spring\s+compressor|drum\s+dolly|moving\s+dolly|"
     r"hose\s+crimper|hydraulic\s+pump|winch|chain\s+hoist|anvil|bench\s+vise|"
     r"drill\s+press|bandsaw|band\s+saw|tile\s+cutter|rebar\s+bender|sheet\s+metal|"
     r"parts\s+washer|oil\s+drain|waste\s+oil)\b",

@@ -1064,4 +1064,40 @@ def test_wagon_planter_and_compound_outdoor_side_tables_resolve_cleanly():
         assert canon_id == "112590"
         assert matcher.is_category_plausible_for_text(title, canon_id, canon_name) is True
 
+def test_main_tool_recognition_compact_bender_draw_knife_and_urn_planter():
+    from src.services.auto_technical_prompt import is_tool_product
+    from src.services.ebay_category_matcher import EbayCategoryMatcher
+    from src.utils.category_decision import prepublish_category_check
+
+    matcher = object.__new__(EbayCategoryMatcher)
+    matcher._path_cache = {}
+
+    test_index = {
+        **INDEX,
+        "43593": ("Jacks, Stands & Sawhorses", "900001"),
+        "303": ("Other Hand Tools", "900001"),
+        "178973": ("Cutting Tools", "900001"),
+        "20518": ("Baskets, Pots, Window Boxes & Saucers", "900001"),
+    }
+    cases = [
+        ("4PACK Heavy Duty Work Stand Folding Work Table", True, "43593"),
+        ("Pedestal Floor Compact Bender 7 Dies Metal Tubing Bender", True, "303"),
+        ("2 Pack 10 Inch Curved Draw knife Log Debarking Tool for Woodworking", True, "178973"),
+        ("Distressed Off White MGO Fluted Pedestal Urn Planter", False, "20518"),
+    ]
+    for title, expect_tool, expect_cid in cases:
+        assert is_tool_product(title) is expect_tool
+        cid, cname = matcher._fallback_category(title)
+        canon_id, canon_name = matcher.canonicalize_category(title, cid, cname)
+        assert canon_id == expect_cid
+        assert prepublish_category_check(
+            sku="TEST",
+            category_id=canon_id,
+            category_name=canon_name,
+            title=title,
+            store="Main",
+            index=test_index,
+        ).ok is True
+
+
 

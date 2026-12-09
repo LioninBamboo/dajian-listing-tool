@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from typing import Any, Mapping
@@ -528,7 +529,7 @@ def extract_fact_sheet(
         sheet["materials"] = sorted(set(sheet["materials"]) | backstop_materials)
         return sheet
     except Exception as exc:
-        print(f"[FactSheet] extraction failed: {exc}")
+        logging.warning("[FactSheet] extraction failed: %s", exc)
         return None
 
 
