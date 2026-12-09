@@ -58,7 +58,10 @@ _TOOL_SIGNALS = (
     "tool cart", "router table", "router lift", "table saw", "miter saw",
     "shop press", "bolt cutter", "wire cutter", "hedge trimmer", "chainsaw",
     "leaf blower", "log splitter", "drum lifter", "hand truck", "movers dolly",
-    "furniture dolly", "workbench", "work bench", "support pole", "3rd hand",
+    "furniture dolly", "workbench", "work bench", "work stand", "sawhorse",
+    "saw horse", "support pole", "3rd hand",
+    "pipe bender", "tube bender", "compact bender", "metal bender", "rebar bender",
+    "draw knife", "drawknife", "debarking tool",
     "tire rack", "garage storage rack", "overhead garage storage", "wire shelving",
     "pegboard", "welder", "welding", "jerry can", "jerry fuel can", "backwash hose", "lay flat hose",
 )

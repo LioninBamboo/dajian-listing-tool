@@ -102,7 +102,8 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
 
     Tier 0 = clean / re-analyzed READY (0 trailing errors);
     Tier 1 = 1 recent non-fee error (tried after clean Tier 0 items);
-    Cooldown = >=2 consecutive errors or ``fee_preview_unavailable`` within 72h.
+    Cooldown = >=2 consecutive errors or single-hit blockers
+    (``fee_preview_unavailable`` / ``manual confirmation required``) within 72h.
     """
     try:
         logs = json.loads(raw_logs) if isinstance(raw_logs, str) else list(raw_logs or [])
@@ -113,7 +114,7 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
 
     streak = 0
     latest_ts: datetime | None = None
-    latest_fee_unavail = False
+    latest_single_cooldown = False
     cutoff = now_utc - timedelta(hours=72)
 
     for entry in reversed(logs):
@@ -132,13 +133,13 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
         if ts is not None and ts < cutoff:
             break
         streak += 1
-        if "fee_preview_unavailable" in text:
-            latest_fee_unavail = True
+        if "fee_preview_unavailable" in text or "manual confirmation required" in text:
+            latest_single_cooldown = True
 
     if streak == 0:
         return (0, False)
     recent = latest_ts is None or latest_ts >= cutoff
-    if recent and (streak >= 2 or latest_fee_unavail):
+    if recent and (streak >= 2 or latest_single_cooldown):
         return (2, True)
     return (1, False)
 
