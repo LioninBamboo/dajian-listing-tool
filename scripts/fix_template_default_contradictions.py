@@ -130,6 +130,60 @@ CATEGORY_MOVES = [
 ]
 
 
+# Batch "f" (2026-12-09): right product, wrong identity. Both descriptions describe
+# the supplier product; title/category/aspects named another piece of furniture.
+# "title" replaces the title; "rebuild_description" rebuilds the description from
+# the supplier snapshot (repair_broken_listings builder, no LLM) under that title.
+IDENTITY_MOVES = [
+    (MAIN, "W808P475147", {
+        "category": ("114397", "Dressers & Chests of Drawers"),
+        "title": "Kids 3 Drawer Dresser with Recessed Handle, White Nightstand Storage Cabinet",
+        "rebuild_description": True,
+        "drop": ["Age Group"],
+        "set": {"Type": ["Dresser"], "Number of Drawers": ["3"], "Department": ["Kids"],
+                "Room": ["Bedroom", "Living Room"], "Mounting": ["Free Standing"]},
+        "evidence": 'supplier "Kids 3 Drawer Dresser with Recessed Handle, Baby Nightstand for Bedroom"; '
+                    'listed as "Compact White Wood TV Stand" in TV Stands',
+    }),
+    (MAIN, "W1972P552390", {
+        "category": ("115625", "Vanities"),
+        "title": '22" Wall-Mounted Bathroom Vanity with Ceramic Sink, Soft Closed Single Door',
+        "rebuild_description": True,
+        "drop": ["Set Includes", "Age Group"],
+        "set": {"Type": ["Single Sink Vanity"], "Room": ["Bathroom"], "Mounting": ["Wall Mounted"]},
+        "evidence": 'supplier "22in Wall-Mounted Bathroom Vanity with Ceramic Sink, Soft Closed Single Door"; '
+                    'listed as "Modern Wooden Side Table" in Tables',
+    }),
+]
+MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES}  # "c" resolves to CATEGORY_MOVES
+
+
+def _rebuilt_description(root: Path, sku: str, title: str, aspects: dict):
+    """(html, problem) from the supplier snapshot, same builder as repair_broken_listings."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_rbl", root / "scripts" / "repair_broken_listings.py")
+    rbl = importlib.util.module_from_spec(spec)
+    sys.modules["_rbl"] = rbl
+    spec.loader.exec_module(rbl)
+    dj = rbl._dajian()
+    detail = dj.get_product_detail_by_sku(sku) if dj else None
+    snap = rbl.build_source_snapshot(detail) if detail else None
+    if snap is None or not snap.characteristics:
+        return None, "no supplier snapshot to rebuild the description from"
+    conn = sqlite3.connect((root / "ebay_collection.db").resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        stored = json.loads(conn.execute("select attributes from collected_products where sku=?", (sku,)).fetchone()[0] or "{}")
+    finally:
+        conn.close()
+    snap = rbl._merge_missing_source_measurements(snap, stored if isinstance(stored, dict) else {})
+    html = rbl.build_description_from_snapshot(title, snap, aspects)
+    check = rbl.verify(title, html or "", aspects, snap)
+    if not html or not check["passed"]:
+        return None, f"rebuilt description failed checks: {check}"
+    return rbl.compress_html(html), None
+
+
 def target_required_aspects(category_id: str) -> list[str]:
     """Required aspect names for a leaf (Taxonomy API, application token, read-only)."""
     import base64
@@ -178,7 +232,8 @@ def moved_aspects(aspects: dict, move: dict) -> dict:
 
 
 def run_category_moves(root: Path, args) -> int:
-    todo = [(sku, move) for store, sku, move in CATEGORY_MOVES
+    moves = MOVE_BATCHES.get(args.batch) or CATEGORY_MOVES
+    todo = [(sku, move) for store, sku, move in moves
             if store == root.name and (not args.sku or sku in args.sku)]
     if not todo:
         print("no category moves for this store")
@@ -248,6 +303,25 @@ def run_category_moves(root: Path, args) -> int:
                                         "inventory_hits": inv_desc.count(old_txt)})
             new_offer_desc = new_offer_desc.replace(old_txt, new_txt)
             new_inv_desc = new_inv_desc.replace(old_txt, new_txt)
+        new_title = None
+        if move.get("title"):
+            from src.utils.title_sanitizer import normalize_listing_title_for_ebay
+
+            new_title, _ = normalize_listing_title_for_ebay(move["title"], source_title=move["title"])
+            rec["title"] = {"old": (inventory.get("product") or {}).get("title"), "new": new_title}
+            if new_title != move["title"] or len(new_title) > 80:
+                rec["problems"].append(f"title not usable as written: {new_title!r} ({len(new_title)} chars)")
+        if move.get("rebuild_description"):
+            rebuilt, problem = _rebuilt_description(
+                root, sku, new_title or (inventory.get("product") or {}).get("title"), new_aspects)
+            if problem:
+                rec["problems"].append(problem)
+            else:
+                new_offer_desc = new_inv_desc = rebuilt
+                rec["description"] = {"old_len": len(offer_desc), "new_len": len(rebuilt),
+                                      "new_text_start": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", rebuilt))[:400]}
+                if len(rebuilt) > 4000:
+                    rec["problems"].append(f"rebuilt description {len(rebuilt)} chars > 4000 Inventory cap")
         if rec["problems"]:
             rec["result"] = "BLOCKED"
             continue
@@ -261,8 +335,10 @@ def run_category_moves(root: Path, args) -> int:
         (backup_dir / f"{sku}.db.json").write_text(row["optimization"] or "", encoding="utf-8")
         new_inv = sanitize_weight(deepcopy(inventory))
         new_inv["product"]["aspects"] = new_aspects
-        if inv_desc and new_inv_desc != inv_desc:
+        if (inv_desc or move.get("rebuild_description")) and new_inv_desc != inv_desc:
             new_inv["product"]["description"] = new_inv_desc
+        if new_title:
+            new_inv["product"]["title"] = new_title
         old_offer_cat = offer.get("categoryId")
         try:
             # Offer category first: eBay validates the inventory PUT against the
@@ -291,6 +367,13 @@ def run_category_moves(root: Path, args) -> int:
             if str(buyer_cat) != cat_id:
                 raise RuntimeError(f"buyer-facing category still {buyer_cat} after publish")
             live_desc = (off2 or {}).get("listingDescription") or ""
+            if new_title:
+                buyer_title = (trading.get_item(str(row["listing_id"])) or {}).get("title")
+                rec["buyer_title_after"] = buyer_title
+                if buyer_title != new_title:
+                    raise RuntimeError(f"buyer-facing title still {buyer_title!r}")
+            if move.get("rebuild_description") and live_desc != new_offer_desc:
+                raise RuntimeError("read back offer description is not the rebuilt one")
             for item in rec["desc_replace"]:
                 if item["old"] in live_desc or item["new"] not in live_desc:
                     raise RuntimeError(f"read back description not updated for {item['old'][:40]!r}")
@@ -312,6 +395,10 @@ def run_category_moves(root: Path, args) -> int:
         opt["categoryApproved"] = True
         opt["categoryApprovedId"] = cat_id
         opt["aspects"] = moved_aspects(opt.get("aspects") or {}, move)
+        if new_title:
+            opt["title"] = new_title
+        if move.get("rebuild_description"):
+            opt["description"] = new_offer_desc
         logs = json.loads(rw.execute("select logs from collected_products where sku=?", (sku,)).fetchone()[0] or "[]")
         if not isinstance(logs, list):
             logs = []
@@ -390,14 +477,14 @@ def build_client(root: Path, apply: bool):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True)
-    ap.add_argument("--batch", default="b", choices=sorted(BATCHES) + ["c"],
+    ap.add_argument("--batch", default="b", choices=sorted(BATCHES) + sorted(MOVE_BATCHES),
                     help="a/b = aspect fixes, c = category moves")
     ap.add_argument("--sku", action="append", help="limit to these SKUs")
     ap.add_argument("--apply", action="store_true", help="WRITE to eBay (needs user approval)")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
-    if args.batch == "c":
+    if args.batch in MOVE_BATCHES:
         return run_category_moves(root, args)
     todo: "OrderedDict[str, list]" = OrderedDict()
     for store, sku, aspect, old, new, evidence in BATCHES[args.batch]:
