@@ -68,6 +68,219 @@ BATCHES = {
 }
 
 
+# Category moves (batch "c"): products listed in a wrong category, carrying that
+# category's template aspects.  Per SKU: target leaf, aspects to drop, aspects to set.
+_GLUE = {"category": ("183124", "Glue Guns & Sticks"), "drop": ["Set Includes", "Shape"],
+         "set": {}, "evidence": "hot glue gun listed in Coffee Tables (offer already 183124, never republished)"}
+_BED_DROP = ["Size", "Compatible Mattress Size", "Mattress Included", "Product Line"]
+_BED = {"category": ("20518", "Baskets, Pots, Window Boxes & Saucers"), "drop": _BED_DROP,
+        "set": {"Type": ["Raised Bed"]}, "features_drop": ["No Box Spring Needed"],
+        "evidence": "raised garden bed listed in Beds & Bed Frames"}
+_LIFT = {"category": ("260922", "Lawn Mower Accessories"), "drop": ["Cutting Width"], "set": {},
+         "evidence": "mower lift jack listed in Lawn Mowers"}
+_PKG_OLD = "1 x Bed Frame, 1 x Hardware Kit, 1 x Assembly Instructions"
+_BED_SENTENCE = ("so the Bed Frame feels stable", "so the garden bed feels stable")
+
+
+def _with_desc(move: dict, *pairs) -> dict:
+    """Exact description replacements (old, new); each old text must be live."""
+    return {**move, "desc_replace": list(pairs)}
+
+
+CATEGORY_MOVES = [
+    *[(MAIN, s, _GLUE) for s in ["W465P386355", "W465P386388", "W465P386389", "W465P386390"]],
+    (MAIN, "W465P386394", _with_desc(_GLUE, (
+        "Ideal for craft room where a compact glue gun adds practical seating and everyday comfort.",
+        "Ideal for craft room projects."))),
+    # Package lines from the supplier source (bed-frame template text before).
+    (MAIN, "W84090998", _with_desc(_BED, (_PKG_OLD, "1 x Raised Garden Bed"))),
+    (MAIN, "W84090999", _with_desc(_BED, _BED_SENTENCE, (_PKG_OLD, "1 x Raised Garden Bed, 1 x Instruction Manual"))),
+    (MAIN, "W84091000", _with_desc(_BED, _BED_SENTENCE, (_PKG_OLD, "1 x Raised Garden Bed, 1 x Instruction Manual"))),
+    (MAIN, "W2505P420064", _with_desc(_BED, _BED_SENTENCE,
+                                      (_PKG_OLD, "1 x Raised Garden Bed, 1 x Gloves, 1 x Instructions"))),
+    (MAIN, "W465P386331", {"category": ("122828", "Nail & Staple Guns"), "drop": ["Capacity"],
+                           "set": {"Type": ["Brad Nailer"]}, "evidence": "brad nailer listed in Coolers"}),
+    (GP, "W46566976", _LIFT),
+    (GP, "W46566977", _LIFT),
+    (GP, "W46541460", {"category": ("84204", "Sweepers"), "drop": ["Cutting Width"], "set": {},
+                       "evidence": "gas snow sweeper listed in Lawn Mowers"}),
+]
+
+
+def target_required_aspects(category_id: str) -> list[str]:
+    """Required aspect names for a leaf (Taxonomy API, application token, read-only)."""
+    import base64
+
+    import requests
+
+    cred = base64.b64encode(f"{os.getenv('EBAY_APP_ID')}:{os.getenv('EBAY_CERT_ID')}".encode()).decode()
+    tok = requests.post(
+        "https://api.ebay.com/identity/v1/oauth2/token",
+        headers={"Authorization": f"Basic {cred}", "Content-Type": "application/x-www-form-urlencoded"},
+        data={"grant_type": "client_credentials", "scope": "https://api.ebay.com/oauth/api_scope"},
+        timeout=30,
+    ).json()["access_token"]
+    import time
+
+    for attempt in range(4):
+        try:
+            r = requests.get(
+                "https://api.ebay.com/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category"
+                f"?category_id={category_id}",
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=60,
+            )
+            r.raise_for_status()
+            break
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            time.sleep(5 * (attempt + 1))
+    return [a["localizedAspectName"] for a in r.json().get("aspects", [])
+            if (a.get("aspectConstraint") or {}).get("aspectRequired")]
+
+
+def moved_aspects(aspects: dict, move: dict) -> dict:
+    out = deepcopy(aspects)
+    for name in move["drop"]:
+        out.pop(name, None)
+    for name in move.get("features_drop", []):
+        if out.get("Features"):
+            out["Features"] = [v for v in out["Features"] if v != name]
+            if not out["Features"]:
+                out.pop("Features")
+    for name, values in move["set"].items():
+        out[name] = list(values)
+    return out
+
+
+def run_category_moves(root: Path, args) -> int:
+    todo = [(sku, move) for store, sku, move in CATEGORY_MOVES
+            if store == root.name and (not args.sku or sku in args.sku)]
+    if not todo:
+        print("no category moves for this store")
+        return 0
+    ebay = build_client(root, args.apply)
+    from src.services.live_listing_writes import (
+        _fetch_live_listing_context,
+        _publish_offer_checked,
+        _put_inventory_snapshot,
+    )
+
+    db_path = root / "ebay_collection.db"
+    ro = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    ro.row_factory = sqlite3.Row
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_dir = root / "logs" / "repair_backups" / f"category_move_{stamp}"
+    required_cache: dict = {}
+    report = []
+    for sku, move in todo:
+        cat_id, cat_name = move["category"]
+        rec = {"sku": sku, "target": f"{cat_id} {cat_name}", "evidence": move["evidence"], "problems": []}
+        report.append(rec)
+        row = ro.execute("select listing_id, optimization from collected_products where sku=?", (sku,)).fetchone()
+        inventory, offer = _fetch_live_listing_context(ebay, sku, expected_listing_id=row["listing_id"])
+        if not inventory or not offer:
+            rec["result"] = "NO_LIVE"
+            continue
+        rec["listing_id"] = (offer.get("listing") or {}).get("listingId")
+        rec["offer_category_before"] = offer.get("categoryId")
+        if str(rec["listing_id"]) != str(row["listing_id"]):
+            rec["problems"].append(f"listing id db {row['listing_id']} vs live {rec['listing_id']}")
+        opt = json.loads(row["optimization"] or "{}")
+        rec["db_category_before"] = opt.get("categoryId")
+        rec["db_lock_before"] = {k: opt.get(k) for k in ("categoryApproved", "categoryApprovedId")}
+        aspects = (inventory.get("product") or {}).get("aspects") or {}
+        new_aspects = moved_aspects(aspects, move)
+        rec["aspects_dropped"] = {k: aspects[k] for k in aspects if k not in new_aspects}
+        rec["aspects_set"] = {k: (aspects.get(k), new_aspects[k]) for k in new_aspects if aspects.get(k) != new_aspects[k]}
+        if cat_id not in required_cache:
+            required_cache[cat_id] = target_required_aspects(cat_id)
+        missing = [a for a in required_cache[cat_id] if not new_aspects.get(a)]
+        rec["target_required"] = required_cache[cat_id]
+        if missing:
+            rec["problems"].append(f"target requires {missing}, not set")
+        offer_desc = offer.get("listingDescription") or ""
+        inv_desc = (inventory.get("product") or {}).get("description") or ""
+        new_offer_desc, new_inv_desc = offer_desc, inv_desc
+        rec["desc_replace"] = []
+        for old_txt, new_txt in move.get("desc_replace", []):
+            if old_txt not in offer_desc:
+                rec["problems"].append(f"offer description lacks {old_txt[:50]!r}")
+                continue
+            rec["desc_replace"].append({"old": old_txt, "new": new_txt, "offer_hits": offer_desc.count(old_txt),
+                                        "inventory_hits": inv_desc.count(old_txt)})
+            new_offer_desc = new_offer_desc.replace(old_txt, new_txt)
+            new_inv_desc = new_inv_desc.replace(old_txt, new_txt)
+        if rec["problems"]:
+            rec["result"] = "BLOCKED"
+            continue
+        if not args.apply:
+            rec["result"] = "DRY_OK"
+            continue
+
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        (backup_dir / f"{sku}.live.json").write_text(
+            json.dumps({"inventory": inventory, "offer": offer}, ensure_ascii=False, indent=1), encoding="utf-8")
+        (backup_dir / f"{sku}.db.json").write_text(row["optimization"] or "", encoding="utf-8")
+        new_inv = sanitize_weight(deepcopy(inventory))
+        new_inv["product"]["aspects"] = new_aspects
+        if inv_desc and new_inv_desc != inv_desc:
+            new_inv["product"]["description"] = new_inv_desc
+        old_offer_cat = offer.get("categoryId")
+        try:
+            resp = _put_inventory_snapshot(ebay, sku, new_inv)
+            if getattr(resp, "status_code", 0) not in (200, 204):
+                raise RuntimeError(f"inventory PUT {resp.status_code}: {resp.text[:200]}")
+            if not ebay.update_offer_category(offer["offerId"], cat_id, listing_description=new_offer_desc):
+                raise RuntimeError("offer category update failed")
+            _publish_offer_checked(ebay, offer["offerId"])
+            inv2, off2 = _fetch_live_listing_context(ebay, sku, expected_listing_id=row["listing_id"])
+            after = ((inv2 or {}).get("product") or {}).get("aspects") or {}
+            diff = sorted(k for k in set(after) | set(new_aspects) if after.get(k) != new_aspects.get(k))
+            if diff:
+                raise RuntimeError(f"read back aspects differ on {diff}")
+            if str((off2 or {}).get("categoryId")) != cat_id:
+                raise RuntimeError(f"read back offer category {(off2 or {}).get('categoryId')}")
+            live_desc = (off2 or {}).get("listingDescription") or ""
+            for item in rec["desc_replace"]:
+                if item["old"] in live_desc or item["new"] not in live_desc:
+                    raise RuntimeError(f"read back description not updated for {item['old'][:40]!r}")
+        except Exception as exc:
+            _put_inventory_snapshot(ebay, sku, sanitize_weight(deepcopy(inventory)))
+            try:
+                if old_offer_cat:
+                    ebay.update_offer_category(offer["offerId"], old_offer_cat, listing_description=offer_desc)
+                _publish_offer_checked(ebay, offer["offerId"])
+            except Exception:
+                pass
+            rec["result"] = f"ROLLED_BACK: {exc}"
+            continue
+        rw = sqlite3.connect(str(db_path))
+        opt["categoryId"] = cat_id
+        opt["categoryName"] = cat_name
+        # User-approved move: pin the lock to the new leaf so audits keep it.
+        opt["categoryApproved"] = True
+        opt["categoryApprovedId"] = cat_id
+        opt["aspects"] = moved_aspects(opt.get("aspects") or {}, move)
+        logs = json.loads(rw.execute("select logs from collected_products where sku=?", (sku,)).fetchone()[0] or "[]")
+        if not isinstance(logs, list):
+            logs = []
+        logs.append(f"category move -> {cat_id} {cat_name} ({move['evidence']}); dropped {sorted(rec['aspects_dropped'])}"
+                    f" at {datetime.now().isoformat()}")
+        rw.execute("UPDATE collected_products SET optimization=?, logs=?, updated_at=CURRENT_TIMESTAMP WHERE sku=?",
+                   (json.dumps(opt, ensure_ascii=False), json.dumps(logs, ensure_ascii=False), sku))
+        rw.commit()
+        rw.close()
+        rec["result"] = "DONE"
+
+    print(json.dumps(report, ensure_ascii=False, indent=1))
+    if args.apply:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        (backup_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 0
+
+
 def _norm(v) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip().lower()
 
@@ -127,12 +340,15 @@ def build_client(root: Path, apply: bool):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", required=True)
-    ap.add_argument("--batch", default="b", choices=sorted(BATCHES))
+    ap.add_argument("--batch", default="b", choices=sorted(BATCHES) + ["c"],
+                    help="a/b = aspect fixes, c = category moves")
     ap.add_argument("--sku", action="append", help="limit to these SKUs")
     ap.add_argument("--apply", action="store_true", help="WRITE to eBay (needs user approval)")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
+    if args.batch == "c":
+        return run_category_moves(root, args)
     todo: "OrderedDict[str, list]" = OrderedDict()
     for store, sku, aspect, old, new, evidence in BATCHES[args.batch]:
         if store == root.name and (not args.sku or sku in args.sku):
