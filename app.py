@@ -45,6 +45,7 @@ from src.services.taxonomy_constants import (
     PROTECTED_STORED_CATEGORY_IDS,
     normalize_legacy_category_id,
 )
+from src.utils.category_default_policy import is_placeholder_default
 from src.utils.publish_autofix import (
     is_invalid_category_error,
     sanitize_single_value_aspects,
@@ -902,7 +903,9 @@ def pre_publish_qc(product: dict) -> list:
         cat_config = EbayPublisher.CATEGORY_REQUIRED_ASPECTS[cat_id]
         aspects = opt.get('aspects', {})
         for req in cat_config.get('required', []):
-            if req not in aspects and req not in cat_config.get('defaults', {}):
+            # Only placeholder defaults (Unbranded / Does Not Apply) count as
+            # covering a missing required aspect; template facts are not filled.
+            if req not in aspects and not is_placeholder_default(cat_config.get('defaults', {}).get(req)):
                 issues.append(f"⚠️ 缺少必填属性 '{req}' 且无默认值")
 
     # 4. Price check
