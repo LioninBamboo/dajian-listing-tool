@@ -395,6 +395,36 @@ def test_no_assembly_token_beats_assembly_rule():
     assert sentence and "Assembly is straightforward" in sentence
 
 
+def test_wood_token_needs_wood_material():
+    # 2026-12-08: MgO / fiberglass planters with a wood-grain finish got
+    # "Quality wood-based construction".
+    for material in ("Magnesium Oxide", "Fiberglass", "Fiberglass,Magnesium Oxide"):
+        assert _expand_token("Wood Grain Finish", label="planter", title="Round Wood Grain Planter",
+                             material=material) is None
+    assert _expand_token("Wood Grain", label="planter", title="Concrete Planter") is None
+    for material in ("Acacia Wood", "MDF", "Solid Wood,Metal", "Pine"):
+        sentence = _expand_token("Wood Construction", label="table", title="Dining Table", material=material)
+        assert sentence and "Wood construction" in sentence
+
+
+def test_storage_token_needs_storage_product():
+    # 2026-12-08: a 3-in-1 lawn trimmer ("save storage space") got the
+    # tabletop storage sentence.
+    assert _expand_token("save you time, storage space & money", label="multi tool",
+                         title="3 in 1 Multi Purpose Lawn Tool 38cc Gas") is None
+    sentence = _expand_token("Storage Drawer", label="nightstand", title="Nightstand with 2 Drawers")
+    assert sentence and "storage" in sentence.lower()
+
+
+def test_expanded_sentences_carry_no_decor_template_wording():
+    banned = ("pairs with modern or classic", "pairs easily with modern or classic",
+              "photograph", "overwhelming the room")
+    for token in ("Solid Wood", "Rattan Woven", "Storage Drawer", "Steel Frame", "Adjustable"):
+        sentence = (_expand_token(token, label="cabinet", title="Wood Rattan Storage Cabinet",
+                                  material="Solid Wood") or "").lower()
+        assert not any(b in sentence for b in banned), (token, sentence)
+
+
 # ── 4. incomplete titles ───────────────────────────────────────────────
 
 GP_INCOMPLETE_TITLES = {
