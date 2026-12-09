@@ -70,6 +70,22 @@ BATCHES = {
         (MAIN, "W331P293305", "Type", ["Bar Shelf"], ["Corner Shelf"],
          'supplier title "5 Tier Corner Bookshelf Bookcase ... L Shaped Display Shelf"'),
     ],
+    # 2026-12-09 main-store Type scan: wrong Type, category right (values from each leaf's allowed list).
+    "e": [
+        (MAIN, "N767P379702C", "Type", ["Circular Saw"], ["Kitchen Cart"], 'title "Farmhouse Rolling Outdoor Kitchen Cart"'),
+        (MAIN, "W6018P506376", "Type", ["Bar Table"], ["Console Table"], 'title "60 Inch Narrow Console Table"'),
+        (MAIN, "N711P475187O", "Type", ["Bar Table"], ["Console Table"], 'source "Modern Stylish Console Table with 3 Drawers"'),
+        (MAIN, "N711P475187B", "Type", ["Bar Table"], ["Console Table"], 'source "Modern Stylish Console Table with 3 Drawers"'),
+        (MAIN, "W3081P440608", "Type", ["Side Table"], ["Coffee Table"], 'title "Round Accent Coffee Table"'),
+        (MAIN, "W331P497833", "Type", ["Bar Shelf"], ["Corner Shelf"], 'title "4-Tier Corner Bookshelf Bookcase"'),
+        (MAIN, "W84090996", "Type", ["Bed Frame"], ["Raised Bed"], 'title "Raised Garden Bed Kit"'),
+        (MAIN, "W84091002", "Type", ["Bed Frame"], ["Raised Bed"], 'title "Raised Garden Bed Outdoor"'),
+        (MAIN, "W2530P419005", "Type", ["Dining Chair"], ["Armchair"], 'title "Mid Century Modern Accent Chair, rocking chair"'),
+        (MAIN, "N733P180011D", "Type", ["Combo Dresser"], ["Vanity Set"], 'title "Makeup Vanity Set with Mirror"'),
+        (MAIN, "W3192P412959", "Type", ["Back To Wall"], ["One Piece Toilet"], 'title "Dual-Flush One-Piece Toilet"'),
+        (MAIN, "W1333P488910", "Type", ["Accent Chair"], ["Office Chair"], 'title "Office Executive Side Chair"'),
+        (MAIN, "W465P146666", "Type", ["5th Wheel Hitch"], None, "steel drum lifter; leaf 26224 has no Type aspect"),
+    ],
 }
 
 
