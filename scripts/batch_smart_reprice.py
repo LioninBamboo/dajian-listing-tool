@@ -823,11 +823,8 @@ def update_trading_price(oauth, sku: str, new_price: float, listing_id: str, pro
     ack = ack_match.group(1) if ack_match else ""
     if ack in {"Success", "Warning"}:
         return True
-    message = re.search(r"<LongMessage>(.*?)</LongMessage>", body)
-    log.error(
-        f"  {sku}: Trading revise failed: "
-        f"{(message.group(1) if message else body)[:160]}"
-    )
+    from src.utils.sold_through_relist import trading_error_summary
+    log.error(f"  {sku}: Trading revise failed: {trading_error_summary(body)}")
     return False
 
 

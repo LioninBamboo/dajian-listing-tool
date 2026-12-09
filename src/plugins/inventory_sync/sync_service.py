@@ -44,6 +44,7 @@ from src.utils.sold_through_relist import (
     extract_item_id,
     parse_trading_item_xml,
     trading_ack_ok,
+    trading_error_summary,
     trading_site_id,
 )
 
@@ -1093,7 +1094,7 @@ class InventorySyncService:
             self.logger.warning(f"Failed to update {sku} quantity via Trading API: {exc}")
             return False
         if not trading_ack_ok(response):
-            self.logger.warning(f"Trading API failed for {sku}: {response[:200]}")
+            self.logger.warning(f"Trading API failed for {sku}: {trading_error_summary(response)}")
             return False
         if self._verify_trading_quantity(listing_id, quantity, sku):
             self.logger.info(
@@ -1185,7 +1186,7 @@ class InventorySyncService:
             self.logger.warning(f"{sku}: RelistFixedPriceItem 失败: {exc}")
             return False
         if not trading_ack_ok(response):
-            self.logger.warning(f"{sku}: RelistFixedPriceItem Ack 失败: {response[:300]}")
+            self.logger.warning(f"{sku}: RelistFixedPriceItem Ack 失败: {trading_error_summary(response)}")
             return False
         new_listing_id = extract_item_id(response)
         if not new_listing_id:
@@ -1480,7 +1481,7 @@ class InventorySyncService:
                     trading_ok = True
                 else:
                     trading_ok = False
-                    self.logger.warning(f"Trading API failed for {sku}: {response[:200]}")
+                    self.logger.warning(f"Trading API failed for {sku}: {trading_error_summary(response)}")
 
             except Exception as e:
                 trading_ok = False
@@ -1669,7 +1670,7 @@ class InventorySyncService:
             )
             return PriceWriteResult(float(new_price))
         self.logger.error(
-            f"Failed to update {sku} price via Trading API: {str(response or '')[:200]}"
+            f"Failed to update {sku} price via Trading API: {trading_error_summary(response)}"
         )
         return False
 
