@@ -88,6 +88,37 @@ class IneligibleCategoryTests(unittest.TestCase):
         called = [c.args[1] for c in fake_ad_svc.create_ad_safe.call_args_list]
         self.assertEqual(called, ['L2'])
 
+    def test_nested_listing_id_matches_without_trading(self):
+        # Real Inventory API shape (2026-12-08): id only under offer.listing.
+        offer = _offer('', '88433')
+        offer.pop('listingId')
+        offer['listing'] = {'listingId': 'L1', 'listingStatus': 'ACTIVE'}
+        oauth = MagicMock()
+        oauth.get_valid_token.return_value = 'tok'
+        trading = MagicMock()
+        with patch.object(ara.requests, 'get') as mock_get,              patch.object(ara, '_trading_live_state') as mock_trading:
+            mock_get.return_value.status_code = 200
+            mock_get.return_value.json.return_value = {'offers': [offer]}
+            state = ara.fetch_live_listing_state(oauth, 'SKU-1', expected_listing_id='L1',
+                                                 trading=trading)
+        mock_trading.assert_not_called()
+        self.assertEqual(state['state'], 'live')
+        self.assertEqual(state['listing_id'], 'L1')
+        self.assertEqual(state['category_id'], '88433')
+
+    def test_trading_fallback_keeps_offer_category(self):
+        offer = _offer('', '88433')
+        offer.pop('listingId')
+        oauth = MagicMock()
+        oauth.get_valid_token.return_value = 'tok'
+        live = {'state': 'live', 'listing_id': 'L1', 'live_price': 150.0}
+        with patch.object(ara.requests, 'get') as mock_get,              patch.object(ara, '_trading_live_state', return_value=live):
+            mock_get.return_value.status_code = 200
+            mock_get.return_value.json.return_value = {'offers': [offer]}
+            state = ara.fetch_live_listing_state(oauth, 'SKU-1', expected_listing_id='L1',
+                                                 trading=MagicMock())
+        self.assertEqual(state['category_id'], '88433')
+
 
 if __name__ == '__main__':
     unittest.main()

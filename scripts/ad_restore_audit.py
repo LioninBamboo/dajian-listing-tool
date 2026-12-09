@@ -181,8 +181,13 @@ def fetch_live_listing_state(oauth, sku: str,
             if offer.get('status') != 'PUBLISHED':
                 continue
             price = _offer_price(offer)
+            # The Inventory API puts the id under offer.listing.listingId;
+            # a top-level listingId is not returned, which sent every
+            # listing to the Trading fallback without its categoryId.
+            listing_id = (offer.get('listingId')
+                          or (offer.get('listing') or {}).get('listingId') or '')
             published.append({
-                'listing_id': str(offer.get('listingId', '') or ''),
+                'listing_id': str(listing_id),
                 'marketplace_id': offer.get('marketplaceId'),
                 'price': price,
                 'category_id': str(offer.get('categoryId') or ''),
@@ -192,6 +197,7 @@ def fetch_live_listing_state(oauth, sku: str,
             o for o in published
             if o['marketplace_id'] == 'EBAY_US'
         ] or published
+        offer_category = next((o['category_id'] for o in preferred if o['category_id']), '')
 
         if expected_listing_id:
             expected_listing_id = str(expected_listing_id)
@@ -215,6 +221,8 @@ def fetch_live_listing_state(oauth, sku: str,
             if trading is not None:
                 trading_state = _trading_live_state(trading, expected_listing_id)
                 if trading_state:
+                    if offer_category and not trading_state.get('category_id'):
+                        trading_state = {**trading_state, 'category_id': offer_category}
                     return trading_state
             return {
                 'state': 'not_live',
