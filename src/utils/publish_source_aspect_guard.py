@@ -453,6 +453,29 @@ def _part_accepts_field(aspect_part: str, field_part: str) -> bool:
     return aspect_part == field_part
 
 
+# A rigid structural Main Material is the frame of beds, cabinets, tables and
+# the like. 2026-12-08 N708P404595J (race car bed, "Main Material: Plywood")
+# blocked as unsourced_required_aspect:Frame Material. Soft materials (fabric,
+# foam, leather) never fill Frame Material this way.
+_RIGID_FRAME_MATERIAL_RE = re.compile(
+    r"\b(?:wood\w*|plywood|mdf|particle\s*board|chipboard|fiberboard|fibreboard|"
+    r"engineered\s*wood|solid\s*wood|pine|oak|walnut|acacia|teak|bamboo|birch|maple|"
+    r"cedar|fir|eucalyptus|mango|rubber\s*wood|beech|ash|poplar|paulownia|"
+    r"metal|steel|iron|alumin(?:i)?um|stainless)\b",
+    re.IGNORECASE,
+)
+_SOFT_MATERIAL_RE = re.compile(
+    r"\b(?:fabric|foam|leather|velvet|linen|polyester|cotton|chenille|boucle|"
+    r"microfiber|sponge|faux|upholster\w*|vinyl|pu|textile|mesh|oxford)\b",
+    re.IGNORECASE,
+)
+
+
+def _generic_value_is_rigid_frame(value: Any) -> bool:
+    text = str(value or "")
+    return bool(_RIGID_FRAME_MATERIAL_RE.search(text)) and not _SOFT_MATERIAL_RE.search(text)
+
+
 def _allowed_by_norm(allowed_values: Optional[Iterable[str]]) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for raw in allowed_values or []:
@@ -767,10 +790,20 @@ def _find_material_matching_value(
     source_text = "" if source_text is None else str(source_text)
     aspect_part = _material_aspect_part(aspect_name)
 
-    for key, raw_value in _iter_source_material_fields(source_text, source_fields):
+    fields = list(_iter_source_material_fields(source_text, source_fields))
+    has_part_field = any(_structured_key_part(key) == aspect_part for key, _ in fields)
+    for key, raw_value in fields:
         field_part = _structured_key_part(key)
-        if field_part is None or not _part_accepts_field(aspect_part, field_part):
+        if field_part is None:
             continue
+        if not _part_accepts_field(aspect_part, field_part):
+            if not (
+                aspect_part == "frame"
+                and field_part == "generic"
+                and not has_part_field
+                and _generic_value_is_rigid_frame(raw_value)
+            ):
+                continue
         if _value_has_hardware_context(raw_value):
             continue
         mentions = _split_material_value(raw_value)
@@ -938,13 +971,37 @@ def _draft_present_keys(draft_by_norm: Mapping[str, tuple[str, Any]]) -> set[str
     return present
 
 
+# Same meaning, different spelling across categories: eBay Bicycles (177831)
+# allows only "Unisex Kids", while drafts say "Kids" (2026-12-08 W2921P505747
+# blocked as aspect_value_not_allowed:Department=Kids). Used only when the exact
+# value fails and the target is in the category's allowed list.
+_SELECTION_EQUIVALENTS = {
+    "kids": "Unisex Kids",
+    "kid": "Unisex Kids",
+    "children": "Unisex Kids",
+    "adults": "Unisex Adults",
+    "adult": "Unisex Adults",
+}
+
+
 def _resolve_selection_only_values(
     values: list[str],
     allowed: list[str],
 ) -> tuple[Optional[list[str]], Optional[str]]:
     if not allowed:
         return list(values), None
-    return match_allowed_whole_values(values, allowed)
+    resolved, bad = match_allowed_whole_values(values, allowed)
+    if resolved is not None:
+        return resolved, bad
+    allowed_norm = {_normalize_text(item): item for item in allowed}
+    swapped = []
+    for value in values:
+        target = _SELECTION_EQUIVALENTS.get(_normalize_text(value))
+        swapped.append(allowed_norm.get(_normalize_text(target), value) if target else value)
+    if swapped == list(values):
+        return resolved, bad
+    again, _bad = match_allowed_whole_values(swapped, allowed)
+    return (again, None) if again is not None else (resolved, bad)
 
 
 def _seed_draft_aspects(
@@ -1225,6 +1282,11 @@ def guard_unsourced_aspects(
             continue
 
         if expected and draft_was_seeded and _values_match_expected(values, expected):
+            continue
+        # The gate derived `expected` from the source; an empty draft would be
+        # filled with it, so a draft already equal to it is grounded too
+        # (2026-12-08 N708P404595J Type=Bed Frame was stripped and blocked).
+        if expected and _values_match_expected(values, expected):
             continue
 
         kept = _keep_sourced_values(name, values, source_text, source_fields)
