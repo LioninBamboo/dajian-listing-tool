@@ -65,6 +65,15 @@ def _default_high_fee_blacklist(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolated_trading_call_meter(tmp_path_factory, monkeypatch):
+    """Mocked Trading calls must not add lines to the real daily call log."""
+    import src.utils.trading_call_meter as meter
+
+    monkeypatch.setattr(meter, "METER_DIR", tmp_path_factory.mktemp("trading_calls"))
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _offline_category_tree(monkeypatch, request):
     if request.node.get_closest_marker("real_category_tree"):
         yield

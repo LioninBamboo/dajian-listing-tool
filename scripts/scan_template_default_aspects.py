@@ -228,8 +228,15 @@ class ReadOnlyTrading:
             "X-EBAY-API-IAF-TOKEN": self.oauth.get_valid_token(),
             "Content-Type": "text/xml",
         }
+        try:  # the scanned store's checkout may predate the meter
+            from src.utils.trading_call_meter import record_trading_call
+        except ImportError:  # pragma: no cover
+            def record_trading_call(_call):
+                return None
+
         for _ in range(3):
             try:
+                record_trading_call("GetItem")
                 resp = self.session.post(self.URL, data=body.encode(), headers=headers, timeout=40)
                 break
             except Exception:
