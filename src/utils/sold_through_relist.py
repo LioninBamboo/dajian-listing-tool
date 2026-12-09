@@ -8,6 +8,7 @@ Offer lookups then return NOT_FOUND. That is not a seller delist.
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -196,6 +197,27 @@ def parse_trading_item_xml(xml_text: str) -> Optional[dict]:
 def trading_ack_ok(xml_text: str) -> bool:
     body = str(xml_text or "")
     return "<Ack>Success</Ack>" in body or "<Ack>Warning</Ack>" in body
+
+
+def trading_error_summary(xml_text: str, limit: int = 600) -> str:
+    """Readable Trading API errors: ``[code] LongMessage`` per error.
+
+    The raw XML starts with ~200 characters of envelope, so logging
+    ``response[:200]`` cut every message off (2026-12-08: AquaRides
+    W46563694 showed only "<ShortMessage>This"). Falls back to the raw body.
+    """
+    body = str(xml_text or "")
+    parts = []
+    for err in re.findall(r"<Errors>(.*?)</Errors>", body, re.S):
+        code = re.search(r"<ErrorCode>\s*(.*?)\s*</ErrorCode>", err, re.S)
+        severity = re.search(r"<SeverityCode>\s*(.*?)\s*</SeverityCode>", err, re.S)
+        msg = (re.search(r"<LongMessage>(.*?)</LongMessage>", err, re.S)
+               or re.search(r"<ShortMessage>(.*?)</ShortMessage>", err, re.S))
+        text = html.unescape(re.sub(r"\s+", " ", msg.group(1))).strip() if msg else ""
+        label = "/".join(x.group(1) for x in (severity, code) if x)
+        parts.append(f"[{label}] {text}" if label else text)
+    out = " | ".join(p for p in parts if p) or body
+    return out[:limit]
 
 
 def extract_item_id(xml_text: str) -> str:
