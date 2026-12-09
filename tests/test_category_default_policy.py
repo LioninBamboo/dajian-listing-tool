@@ -221,3 +221,32 @@ def test_scan_flags_six_lights_on_five_light_title():
     assert verdicts["Color"] == "CONTRADICTED"  # title says Black
     assert verdicts["Style"] == "SUPPORTED"  # title says Modern
     assert "Brand" not in verdicts  # placeholders are not reported
+
+
+@pytest.mark.parametrize(
+    "live,title,attrs",
+    [
+        # The six 2026-12-08 false alarms: shade names, part colours, stone patterns.
+        ("Brown", "Round Coffee Table with Storage, Midcentury Modern, Walnut", {"Main Color": "Walnut"}),
+        ("Brown", "Corner Book Shelf - Walnut + Particle Board+MDF", {"Main Color": "Walnut"}),
+        ("Brown", "Bamboo Coffee Table, Natural Living Room Table", {"Color": "Brown"}),
+        ("Brown", "Natural Wooden End Table", {"Main Color": "Walnut+black"}),
+        ("Brown", "Bamboo Dining Table - Black Metal Pedestal Bistro Table", {"Color": "Brown"}),
+        ("White", "Sintered Stone Vanity Top, Calacatta Gold Countertop", {"Color": "White+Gold"}),
+        # Same titles with no supplier colour field: the title fallback must still not fire.
+        ("Brown", "Bamboo Dining Table - Black Metal Pedestal Bistro Table", {}),
+        ("White", "Sintered Stone Vanity Top, Calacatta Gold Countertop", {}),
+        ("Brown", "Solid Wood Side Table, Natural Wooden End Table", {}),
+    ],
+)
+def test_scan_color_check_ignores_shades_parts_and_patterns(live, title, attrs):
+    scan = _load_script("scan_template_default_aspects")
+    assert scan.source_contradiction("Color", live, title, "", attrs) is None
+
+
+def test_scan_color_check_uses_supplier_color_first():
+    scan = _load_script("scan_template_default_aspects")
+    # Supplier field says Gray; live Black is a real mismatch even if the title is silent.
+    assert scan.source_contradiction("Color", "Black", "Modern Sofa", "", {"Main Color": "Gray"}) == "gray"
+    # Title colour is still used when the supplier gave none.
+    assert scan.source_contradiction("Color", "Black", "Green Velvet Sofa", "", {}) == "green"

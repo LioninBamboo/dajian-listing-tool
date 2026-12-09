@@ -59,8 +59,24 @@ COLOR_WORDS = [
     "black", "white", "gray", "grey", "brown", "beige", "gold", "silver", "blue", "green",
     "red", "pink", "yellow", "orange", "purple", "navy", "cream", "ivory", "khaki", "teal",
     "walnut", "oak", "espresso", "natural", "bronze", "chrome", "nickel", "clear", "multicolor",
+    "mahogany", "cherry", "teak", "chestnut", "tan",
 ]
-COLOR_EQUIV = {"grey": "gray"}
+# Shade / finish names -> the colour group eBay buyers filter on.
+COLOR_GROUP = {
+    "grey": "gray", "walnut": "brown", "oak": "brown", "espresso": "brown", "natural": "brown",
+    "mahogany": "brown", "cherry": "brown", "teak": "brown", "chestnut": "brown", "tan": "brown",
+    "khaki": "beige", "cream": "white", "ivory": "white", "chrome": "silver", "nickel": "silver",
+    "navy": "blue", "teal": "blue",
+}
+# A colour word just before one of these names a part, not the product colour
+# ("black metal base", "gold veining").
+_PART_AFTER_RE = re.compile(
+    r"(?:\s+[a-z]+){0,2}?\s+(?:metal|base|legs?|frame|pedestal|handles?|hardware|accents?"
+    r"|veining|trim|knobs?|stand)\b"
+)
+# "Calacatta Gold" etc. are stone pattern names.
+_PATTERN_BEFORE = ("calacatta", "carrara", "statuario")
+SOURCE_COLOR_KEYS = ("color", "colour", "main color", "main colour")
 SIZE_WORDS = ["twin xl", "twin", "full", "queen", "king", "california king"]
 POWER_WORDS = [
     (re.compile(r"\b(cordless|battery|\d{2}\s?v\b.*\bbattery)", re.I), "battery"),
@@ -81,24 +97,47 @@ def _words(text: str) -> set:
     return set(re.findall(r"[a-z]+", text.lower()))
 
 
-def _color_set(text: str) -> set:
+def _color_set(text: str, *, skip_parts: bool = False) -> set:
+    """Colour groups named in ``text``; ``skip_parts`` ignores part / pattern colours."""
     found = set()
     low = f" {text.lower()} "
     for word in COLOR_WORDS:
-        if re.search(rf"\b{word}\b", low):
-            found.add(COLOR_EQUIV.get(word, word))
+        for m in re.finditer(rf"\b{word}\b", low):
+            if skip_parts:
+                if _PART_AFTER_RE.match(low, m.end()):
+                    continue
+                before = low[: m.start()].split()
+                if before and before[-1] in _PATTERN_BEFORE:
+                    continue
+            found.add(COLOR_GROUP.get(word, word))
     return found
 
 
-def source_contradiction(aspect: str, live_value: str, title: str, source_text: str) -> Optional[str]:
+def source_colors(attrs: Optional[dict]) -> set:
+    """Colour groups from the supplier's own Color / Main Color fields."""
+    found = set()
+    for key, value in (attrs or {}).items():
+        if str(key).strip().lower() in SOURCE_COLOR_KEYS and value:
+            found |= _color_set(str(value))
+    return found
+
+
+def source_contradiction(
+    aspect: str, live_value: str, title: str, source_text: str, source_attrs: Optional[dict] = None
+) -> Optional[str]:
     """What the source states instead of ``live_value``, or None if not contradicted."""
     name = aspect.lower()
     value = _norm(live_value)
     if name in {"number of lights", "voltage"}:
         return policy.contradicts_source(aspect, live_value, f"{title}\n{source_text}")
     if name == "color":
-        stated = _color_set(title)
-        if stated and not (_color_set(value) & stated):
+        live = _color_set(value)
+        if not live:
+            return None
+        # The supplier's own colour field wins; the title is only a fallback,
+        # and there part colours ("black metal base") do not count.
+        stated = source_colors(source_attrs) or _color_set(title, skip_parts=True)
+        if stated and not (live & stated):
             return "/".join(sorted(stated))
         return None
     if name in {"compatible mattress size", "size"}:
@@ -247,7 +286,7 @@ def scan_row(row, table, live) -> Dict[str, Any]:
         if len(values) != 1 or _norm(values[0]) != _norm(template):
             continue
         check_title = f"{title}\n{src_title}"
-        contradiction = source_contradiction(aspect, values[0], check_title, source_text)
+        contradiction = source_contradiction(aspect, values[0], check_title, source_text, attrs)
         supported = policy.value_evidenced_in_text(template, f"{check_title}\n{source_text}") or (
             policy.derive_aspect_from_text(aspect, f"{check_title}\n{source_text}") or ""
         ).lower() == _norm(template).replace(" ", "")
