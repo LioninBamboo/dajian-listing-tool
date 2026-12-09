@@ -89,6 +89,25 @@ def test_voltage_is_derived_from_title():
     assert resolve_category_default("Voltage", "110V/220V", title="135A MIG Welder 120V") == "120V"
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # Live tent copy (2026-12-08): mesh netting is not a repellent treatment.
+        ("Bell Tent Mosquito-Proof Design: mesh windows and insect-proof doors", "No"),
+        ("All doors and windows have high density mesh layers to prevent insects", "No"),
+        ("Oxford Bell Tent with Stove Jack", "No"),
+        ("Canopy fabric is Permethrin treated", "Yes"),
+        ("Insect repellent treated fabric keeps bugs away", "Yes"),
+        ("Insect Shield technology", "Yes"),
+    ],
+)
+def test_insect_repellent_treated_derived_never_unset(text, expected):
+    # Required SELECTION_ONLY Yes/No in Tents (179010): leaving it unset
+    # blocks the publish, and "Yes" is a claim the source must make.
+    assert derive_aspect_from_text("Insect Repellent Treated", text) == expected
+    assert resolve_category_default("Insect Repellent Treated", "No", title=text) == expected
+
+
 def test_textual_default_allowed_when_source_states_it():
     assert resolve_category_default("Color", "Gold", title="Gold Crystal Chandelier") == "Gold"
     assert resolve_category_default("Style", "Modern", title=FIVE_LIGHT) == "Modern"

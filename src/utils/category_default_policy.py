@@ -45,6 +45,11 @@ _WORD_NUMBERS = {
 _LIGHT_COUNT_WORD_RE = re.compile(
     r"\b(" + "|".join(_WORD_NUMBERS) + r")\s*[- ]?\s*lights?\b", re.IGNORECASE
 )
+_REPELLENT_TREATED_RE = re.compile(
+    r"\b(?:permethrin|insect[\s-]*shield|(?:insect|bug|mosquito)[\s-]*repellent[\s-]*(?:treated|treatment|coated|coating|fabric)"
+    r"|repellent[\s-]*(?:treated|treatment|coated|coating))\b",
+    re.IGNORECASE,
+)
 _VOLTAGE_RE = re.compile(r"(?<![\w.])(\d{2,3})\s*(?:v|volts?)\b(?!\s*battery)", re.IGNORECASE)
 
 
@@ -109,6 +114,11 @@ def derive_aspect_from_text(aspect_name: str, text: str) -> Optional[str]:
         if len(volts) == 2:
             return f"{volts[0]}V/{volts[1]}V"
         return None
+    if name == "insect repellent treated":
+        # Required Yes/No in Tents (179010), no "Does Not Apply". "Yes" is a
+        # product claim (chemically treated fabric); an unclaimed treatment is
+        # "No". Mesh / "insect-proof" netting is not a treatment.
+        return "Yes" if _REPELLENT_TREATED_RE.search(text) else "No"
     return None
 
 
