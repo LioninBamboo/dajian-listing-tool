@@ -45,6 +45,9 @@ class EbayTradingClient:
         
     def _build_headers(self, call_name: str) -> dict:
         """Build headers for Trading API"""
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call(call_name)
         token = self.ebay_client.get_oauth_token()
         
         return {

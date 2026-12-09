@@ -181,6 +181,9 @@ def fetch_live_buyer_price(oauth, listing_id: str) -> Optional[float]:
             'X-EBAY-API-IAF-TOKEN': token_fn(),
             'Content-Type': 'text/xml',
         }
+        from src.utils.trading_call_meter import record_trading_call
+
+        record_trading_call('GetItem')
         resp = requests.post(
             'https://api.ebay.com/ws/api.dll',
             headers=headers,
