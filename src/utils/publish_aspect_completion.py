@@ -1,6 +1,7 @@
 import re
 from typing import Any, Callable, Dict, Optional
 
+from src.utils.category_default_policy import resolve_category_default
 from src.utils.dimension_helpers import (
     extract_product_weight_from_text,
     find_weight,
@@ -312,10 +313,18 @@ def complete_publish_aspects(
         _emit(log, f"[AUTO] Upholstery Fabric = {fabric}")
 
     defaults = category_required_aspects.get(cat_id, {}).get("defaults", {})
-    for aspect_name, default_value in defaults.items():
+    for aspect_name, template_value in defaults.items():
         if aspect_name in MEASUREMENT_DEFAULT_SKIP:
             continue
         if completed.get(aspect_name):
+            continue
+        # Category defaults are templates, not facts: only placeholders or
+        # values the source itself states may be written (see policy module).
+        default_value = resolve_category_default(
+            aspect_name, template_value, title=title, description=description
+        )
+        if default_value is None:
+            _emit(log, f"[DEFAULT-SKIP] {aspect_name}: template {template_value!r} not supported by source")
             continue
         completed[aspect_name] = [default_value] if isinstance(default_value, str) else default_value
         _emit(log, f"[DEFAULT] {aspect_name} = {completed[aspect_name]}")
