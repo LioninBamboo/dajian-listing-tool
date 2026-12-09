@@ -114,6 +114,34 @@ _BED_FOOT_RE = re.compile(r"\b(?:bench|ottoman|trunk|blanket\s+(?:chest|box))(?:
 _SLEEPER_RE = re.compile(r"\b(?:sofa|couch|futon|sleeper|daybed|loveseat)s?\b", re.IGNORECASE)
 
 
+# Wood claims need the product's material (or, when the material is unknown,
+# its title) to be wood. A "wood grain" / "wood-look" tag on a magnesium-oxide
+# or fiberglass planter is a finish, not the construction (2026-12-08: N770
+# planters got "Quality wood-based construction").
+_WOOD_MATERIAL_RE = re.compile(
+    r"\b(?:wood\w*|mdf|particle\s*board|plywood|oak|walnut|pine|acacia|teak|bamboo|birch|"
+    r"maple|cedar|fir|eucalyptus|mango|rubber\s*wood|engineered\s*wood|solid\s*wood)\b",
+    re.IGNORECASE,
+)
+_NOT_WOOD_FINISH_RE = re.compile(r"wood[\s-]*(?:grain|look|effect|like|pattern|texture|tone|color|finish)|faux\s*wood", re.IGNORECASE)
+# Furniture that actually stores things. "save storage space" on a lawn tool is
+# not storage (2026-12-08: W465P475534 3-in-1 trimmer).
+_STORAGE_PRODUCT_RE = re.compile(
+    r"\b(?:cabinet|dresser|nightstand|night\s*stand|chest|drawer|shel(?:f|ves|ving)|bookcase|bookshelf|"
+    r"desk|table|console|sideboard|buffet|credenza|hutch|wardrobe|armoire|locker|organizer|rack|cart|"
+    r"ottoman|bench|tv\s*stand|media\s*stand|vanity|pantry|island|trunk|cubby|cubbies|storage)s?\b",
+    re.IGNORECASE,
+)
+
+
+def _is_wood_product(material: str, title: str, label: str) -> bool:
+    if _clean(material):
+        text = _NOT_WOOD_FINISH_RE.sub(" ", material)
+        return bool(_WOOD_MATERIAL_RE.search(text))
+    text = _NOT_WOOD_FINISH_RE.sub(" ", f"{title or ''} {label or ''}")
+    return bool(_WOOD_MATERIAL_RE.search(text))
+
+
 def _assembly_value(text: str) -> str:
     t = _clean(text).lower()
     if t.startswith("no"):
@@ -123,7 +151,7 @@ def _assembly_value(text: str) -> str:
     return ""
 
 
-def _expand_token(token: str, *, label: str, title: str, assembly: str = "") -> str | None:
+def _expand_token(token: str, *, label: str, title: str, assembly: str = "", material: str = "") -> str | None:
     t = _clean(token).lower()
     if not t or len(t) < 3:
         return None
@@ -146,7 +174,7 @@ def _expand_token(token: str, *, label: str, title: str, assembly: str = "") -> 
         (r"metal|steel|iron frame|sturdy|durable|solid",
          f"A sturdy build is designed for everyday use so the {label} feels stable and long-lasting."),
         (r"wood|mdf|particle|oak|walnut|pine",
-         f"Quality wood-based construction delivers a clean, finished look that pairs with modern or classic décor."),
+         f"Wood construction gives this {label} a clean, finished look."),
         (r"multi[\s-]*purpose|versatile|multi[\s-]*function",
          f"A versatile design works as seating, an accent piece, or extra surface space wherever you need it."),
         (r"king\s*size|end\s*of\s*bed|bedroom",
@@ -174,7 +202,7 @@ def _expand_token(token: str, *, label: str, title: str, assembly: str = "") -> 
         (r"soft[\s-]*close|damp",
          f"Soft-close motion reduces slamming noise and keeps drawers or doors feeling premium day after day."),
         (r"rattan|woven",
-         f"Woven texture brings warm, natural character that photographs well and pairs with farmhouse or modern décor."),
+         f"Woven texture brings warm, natural character to this {label}."),
         (r"waterproof|water\s*resist|scratch|stain",
          f"Practical surface performance stands up better to daily life so the piece stays looking newer longer."),
     ]
@@ -196,6 +224,10 @@ def _expand_token(token: str, *, label: str, title: str, assembly: str = "") -> 
                 return None
             if sentence.startswith(("A versatile design works as seating", "Supportive armrest",
                                     "Smooth motion features")) and not is_seating:
+                return None
+            if sentence.startswith("Wood construction gives") and not _is_wood_product(material, title, label):
+                return None
+            if sentence.startswith("Thoughtful storage keeps") and not _STORAGE_PRODUCT_RE.search(product):
                 return None
             if sentence.startswith("Padded comfort makes") and not is_seating:
                 return None
@@ -263,6 +295,7 @@ def build_conversion_feature_bullets(
     aspects = dict(aspects or {})
     label = _product_label(title, aspects)
     assembly = _aspect_or_attr(aspects, attrs, specs, "Assembly Required")
+    material = _aspect_or_attr(aspects, attrs, specs, "Material", "Main Material", "Frame Material")
     bullets: list[str] = []
     seen: set[str] = set()
 
@@ -304,7 +337,7 @@ def build_conversion_feature_bullets(
     for tok in raw_tokens:
         if len(bullets) >= limit:
             break
-        _add(_expand_token(tok, label=label, title=title or "", assembly=assembly))
+        _add(_expand_token(tok, label=label, title=title or "", assembly=assembly, material=material))
 
     # 3) Grounded product facts. The old code wrapped material / length / color
     # / assembly in marketing sentences ("brings a polished look that pairs
