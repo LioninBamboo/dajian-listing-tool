@@ -1664,11 +1664,12 @@ class SalesHealthChecker:
 
         # Import reprice function
         sys.path.insert(0, str(PROJECT_ROOT / 'scripts'))
-        from batch_smart_reprice import update_ebay_price, verify_ebay_price_update
+        from batch_smart_reprice import PRICE_UNCHANGED, update_ebay_price, verify_ebay_price_update
         from src.services.repricing_guard import price_committed_on_ebay
 
         success = 0
         failed = 0
+        unchanged = 0
         for item in to_reprice:
             sku = item['sku']
             new_price = item['new_price']
@@ -1679,7 +1680,12 @@ class SalesHealthChecker:
                 sku,
                 new_price,
                 expected_listing_id=item.get('listing_id'),
+                current_price=item.get('old_price'),
             )
+            if ok is PRICE_UNCHANGED:
+                # Guard lifted the cut back to the live price: no write was sent.
+                unchanged += 1
+                continue
             if ok:
                 landed_price = price_committed_on_ebay(ok, new_price)
                 verified, live_price = verify_ebay_price_update(
@@ -1734,7 +1740,7 @@ class SalesHealthChecker:
 
             time.sleep(1.5)  # Rate limit
 
-        log.info(f"\n自动修复完成: 成功 {success}, 失败 {failed}")
+        log.info(f"\n自动修复完成: 成功 {success}, 失败 {failed}, 护栏回到原价未写入 {unchanged}")
 
         # 零流量链接: 标记为需要标题优化 (下次 daily_optimize 时优先处理)
         if self.results['zero_traffic']:
