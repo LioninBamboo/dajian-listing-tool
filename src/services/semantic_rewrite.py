@@ -1019,8 +1019,15 @@ def apply_aspect_fixes(
         "semantic_feature",
         "semantic_dimension",
     }
+    # Only actionable severities: INFO notes such as count_unverifiable
+    # (2026-12-08 fact-sheet change) must not hold a listing for a human.
+    actionable_types = {
+        str(v.get("claim_type") or "")
+        for v in violations
+        if str(v.get("severity") or "CRITICAL").upper() in {"CRITICAL", "HIGH"}
+    }
     for t in types_seen:
-        if t and t not in known and not t.startswith("claim_"):
+        if t and t not in known and not t.startswith("claim_") and t in actionable_types:
             needs_human.append(t)
 
     return new_aspects, notes, needs_human

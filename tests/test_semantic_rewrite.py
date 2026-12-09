@@ -1873,3 +1873,28 @@ class TestQueueCoversEveryActionableDetector:
         assert queue_type_is_actionable("category_mismatch") is False
         assert queue_type_is_actionable("") is False
         assert queue_type_is_actionable(None) is False
+
+
+def test_info_only_unknown_type_does_not_need_human():
+    """count_unverifiable is INFO; it held 8 of 69 rewrites on 2026-12-08."""
+    _a, _n, human = apply_aspect_fixes(
+        {"Number of Shelves": ["2"]},
+        violations=[{"claim_type": "count_unverifiable", "claim_text": "shelf", "severity": "INFO"}],
+        source_attrs={},
+        source_sheet={},
+        source_dims_trustworthy=True,
+        source_dims={},
+    )
+    assert human == []
+
+
+def test_critical_unknown_type_still_needs_human():
+    _a, _n, human = apply_aspect_fixes(
+        {"Color": ["Red"]},
+        violations=[{"claim_type": "semantic_color", "claim_text": "red", "severity": "CRITICAL"}],
+        source_attrs={},
+        source_sheet={},
+        source_dims_trustworthy=True,
+        source_dims={},
+    )
+    assert human == ["semantic_color"]
