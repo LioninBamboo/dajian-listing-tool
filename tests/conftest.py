@@ -47,6 +47,10 @@ def pytest_configure(config):
         "markers",
         "allow_runtime_tree_refresh: permit mocked runtime getCategoryTree refresh",
     )
+    config.addinivalue_line(
+        "markers",
+        "local_store_profile: read this checkout's store_profile.local.yaml (store-specific tests)",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -62,6 +66,26 @@ def _default_high_fee_blacklist(tmp_path_factory, monkeypatch):
     )
     monkeypatch.setenv("HIGH_FEE_CATEGORY_BLACKLIST_PATH", str(path))
     yield
+
+
+@pytest.fixture(autouse=True)
+def _tracked_store_profile(monkeypatch, request):
+    """Tests run against the tracked default profile, not this checkout's
+    store_profile.local.yaml. Sub-stores keep a local profile (auto_technical
+    template, ops allowlist), which failed ~50 furniture/main-profile tests
+    in AutoParts and hid real regressions (2026-12-09). Tests that need a
+    profile set STORE_PROFILE_PATH or patch _LOCAL_PROFILE_PATH themselves."""
+    import src.utils.store_profile as sp
+
+    if request.node.get_closest_marker("local_store_profile"):
+        sp.reset_store_profile_cache()
+        yield
+        sp.reset_store_profile_cache()
+        return
+    monkeypatch.setattr(sp, "_LOCAL_PROFILE_PATH", sp._PROJECT_ROOT / "config" / "__no_local_profile_in_tests__.yaml")
+    sp.reset_store_profile_cache()
+    yield
+    sp.reset_store_profile_cache()
 
 
 @pytest.fixture(autouse=True)

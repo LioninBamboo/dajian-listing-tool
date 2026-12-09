@@ -1,3 +1,8 @@
+import pytest
+
+# Checks this store's own brand in the gold template.
+pytestmark = pytest.mark.local_store_profile
+
 from scripts.align_auto_descriptions import (
     PublishedListing,
     build_candidate,
