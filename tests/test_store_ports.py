@@ -13,6 +13,18 @@ from src.utils.store_ports import (
 from src.utils.store_profile import StoreProfile, load_store_profile, reset_store_profile_cache
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_checkout_env(monkeypatch):
+    """resolve_store_ports reloads this checkout's .env; a sub-store's
+    SERVER_PORT (AutoParts 8001) then overrode the values under test."""
+    import src.utils.store_ports as store_ports
+
+    monkeypatch.setattr(store_ports, "_load_checkout_env", lambda: None)
+
+
 def test_derive_streamlit_port_for_main_aqua_grovepop():
     assert derive_streamlit_port(8000) == 8501
     assert derive_streamlit_port(8001) == 8502
