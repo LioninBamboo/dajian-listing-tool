@@ -65,6 +65,11 @@ BATCHES = {
         (MAIN, "W773P506125", "Type", ["Hutch"], ["Chicken Coop"], 'title "Wooden Chicken Coop with Outdoor Run"'),
         (MAIN, "B2766P488714", "Type", ["Task Chair"], ["Recliner"], 'title "Power Swivel Rocker Recliner Chair"'),
     ],
+    # 2026-12-09 follow-up to the W331P293305 title fix (Bookcases 3199, Type SINGLE).
+    "d": [
+        (MAIN, "W331P293305", "Type", ["Bar Shelf"], ["Corner Shelf"],
+         'supplier title "5 Tier Corner Bookshelf Bookcase ... L Shaped Display Shelf"'),
+    ],
 }
 
 
