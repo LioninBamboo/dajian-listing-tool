@@ -1898,3 +1898,30 @@ def test_critical_unknown_type_still_needs_human():
         source_dims={},
     )
     assert human == ["semantic_color"]
+
+
+def test_weight_capacity_claim_drops_unsupported_load_rating():
+    """N725P181207E: Load Capacity 50 lbs vs source 20lbs/Shelf."""
+    new_a, notes, human = apply_aspect_fixes(
+        {"Load Capacity": ["50 lbs"], "Maximum Weight Capacity": ["50 lbs"], "Color": ["Grey"]},
+        violations=[{"claim_type": "semantic_capacity", "claim_text": "50 lbs (source: 20)", "severity": "CRITICAL"}],
+        source_attrs={},
+        source_sheet={"capacity": "20lbs/Shelf"},
+        source_dims_trustworthy=True,
+        source_dims={},
+    )
+    assert "Load Capacity" not in new_a and "Maximum Weight Capacity" not in new_a
+    assert new_a["Color"] == ["Grey"]
+    assert not human
+
+
+def test_seat_capacity_claim_keeps_load_rating():
+    new_a, _n, _h = apply_aspect_fixes(
+        {"Load Capacity": ["300 lbs"], "Seating Capacity": ["4"]},
+        violations=[{"claim_type": "semantic_capacity", "claim_text": "4 seats", "severity": "CRITICAL"}],
+        source_attrs={},
+        source_sheet={"capacity": "3"},
+        source_dims_trustworthy=True,
+        source_dims={},
+    )
+    assert new_a["Load Capacity"] == ["300 lbs"]

@@ -88,6 +88,20 @@ _CAPACITY_ASPECT_KEYS = frozenset(
         "seat capacity",
     }
 )
+_WEIGHT_CAPACITY_ASPECT_KEYS = frozenset(
+    {
+        "load capacity",
+        "maximum weight capacity",
+        "weight capacity",
+        "maximum load",
+        "max load",
+        "maximum load capacity",
+        "max weight capacity",
+        "maximum weight",
+        "weight limit",
+    }
+)
+_WEIGHT_CLAIM_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:lbs?|pounds?|kg|kgs|kilograms?)\b", re.IGNORECASE)
 
 _CERT_PATTERNS = (
     r"\btsa(?:[-\s]?approved)?\b",
@@ -908,6 +922,20 @@ def apply_aspect_fixes(
                 f"semantic_capacity: removed {removed or list(_CAPACITY_ASPECT_KEYS)}"
                 + (f" (ignored non-person capacity {cap_text!r})" if cap_text else "")
             )
+        # Weight claims ("50 lbs" vs source "20lbs/Shelf") live in load-rating
+        # aspects the seating branch never touches; 18 of 69 rewrites on
+        # 2026-12-08 failed validation on them. Drop the unsupported rating
+        # rather than guess which source figure it should be.
+        weight_claim = any(
+            v.get("claim_type") == "semantic_capacity"
+            and str(v.get("severity") or "CRITICAL").upper() in {"CRITICAL", "HIGH"}
+            and _WEIGHT_CLAIM_RE.search(str(v.get("claim_text") or ""))
+            for v in violations
+        )
+        if weight_claim:
+            removed_w = _delete_aspect_keys(new_aspects, _WEIGHT_CAPACITY_ASPECT_KEYS)
+            if removed_w:
+                notes.append(f"semantic_capacity: removed unsupported weight rating {removed_w}")
 
     # semantic_certification
     if "semantic_certification" in types_seen:
