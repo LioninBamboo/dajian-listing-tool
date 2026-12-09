@@ -1,3 +1,4 @@
+from src.utils.category_default_policy import is_placeholder_default
 import re
 from typing import Any, Callable, Iterable, Mapping, MutableMapping, Optional
 
@@ -209,7 +210,10 @@ def try_fix_publish_error(
             return False
 
         defaults = category_required_aspects.get(category_id, {}).get('defaults', {})
-        if allow_template_defaults and missing in defaults:
+        # No title/source text here, so only non-factual placeholders
+        # (Unbranded / Does Not Apply) may be used; a template fact such as
+        # "Number of Lights: 6" must never be injected on an eBay error retry.
+        if allow_template_defaults and missing in defaults and is_placeholder_default(defaults[missing]):
             value = defaults[missing]
             aspects[missing] = [value] if isinstance(value, str) else value
             _emit(log, f'[AUTO-FIX] {missing} = {aspects[missing]}')

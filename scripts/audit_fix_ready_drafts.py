@@ -25,6 +25,7 @@ from src.utils.dimension_helpers import (
     extract_product_weight_from_text,
     replace_description_measurements,
 )
+from src.utils.category_default_policy import resolve_category_default
 from src.utils.publish_autofix import sanitize_placeholder_aspects
 from src.utils.report_images import normalize_image_list
 from src.utils.publish_validation import first_aspect_text, measurement_issue
@@ -813,7 +814,7 @@ def normalize_measurements(sku, attrs, specs, description, aspects, title_contex
     return attrs, specs, aspects, description, extracted
 
 
-def apply_category_defaults(category_id, aspects):
+def apply_category_defaults(category_id, aspects, title=""):
     config = EbayPublisher.CATEGORY_REQUIRED_ASPECTS.get(str(category_id), {})
     defaults = config.get("defaults", {})
     required = config.get("required", [])
@@ -829,6 +830,10 @@ def apply_category_defaults(category_id, aspects):
                 "does not apply", "not applicable", "n/a", "unknown"
             }:
                 default = supported_upholstery
+            else:
+                default = resolve_category_default(key, default, title=title or "")
+        else:
+            default = resolve_category_default(key, default, title=title or "")
         if default is not None:
             aspects[key] = ensure_list_value(default)
     return aspects
@@ -1002,7 +1007,7 @@ def audit_and_fix_ready_drafts(
             report["category_flags"][sku] = row_flags
 
         aspects = normalize_semantic_aspects(draft_title or row["title"], opt.get("categoryId"), aspects)
-        aspects = apply_category_defaults(opt.get("categoryId"), aspects)
+        aspects = apply_category_defaults(opt.get("categoryId"), aspects, title=draft_title or row["title"] or "")
         aspects = sanitize_placeholder_aspects(
             aspects,
             title=draft_title or row["title"] or "",

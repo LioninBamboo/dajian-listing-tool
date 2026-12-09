@@ -32,6 +32,7 @@ from src.services.vehicle_compatibility import (
 from src.utils.store_profile import get_store_profile
 from src.utils.ebay_quantity import default_ebay_listing_quantity, resolve_publish_quantity
 from src.utils.publish_autofix import sanitize_placeholder_aspects, sanitize_single_value_aspects
+from src.utils.category_default_policy import resolve_category_default
 from src.utils.publish_aspect_completion import (
     complete_publish_aspects,
     infer_bed_size,
@@ -2252,9 +2253,23 @@ class EbayPublisher:
             
             if detected:
                 completed[aspect_name] = [detected]
-            else:
-                default_val = defaults.get(aspect_name, "Unbranded")
-                completed[aspect_name] = [default_val] if isinstance(default_val, str) else default_val
+                continue
+            # Template defaults state facts the source may contradict; only a
+            # placeholder or a source-backed value is allowed.  Otherwise leave
+            # the aspect unset so the publish gate / eBay blocks the listing.
+            default_val = resolve_category_default(
+                aspect_name,
+                defaults.get(aspect_name, "Unbranded" if aspect_name == "Brand" else None),
+                title=title,
+                description=description,
+            )
+            if default_val is None:
+                self.logger.warning(
+                    f"[ASPECT] {aspect_name} missing and template default "
+                    f"{defaults.get(aspect_name)!r} is not supported by source; leaving unset"
+                )
+                continue
+            completed[aspect_name] = [default_val] if isinstance(default_val, str) else default_val
 
         sanitize_placeholder_aspects(completed, title=title, category_id=category_id)
         sanitize_single_value_aspects(completed)
@@ -2298,7 +2313,7 @@ class EbayPublisher:
         colors = {"red": "Red", "blue": "Blue", "green": "Green", "black": "Black", "white": "White", "gray": "Gray"}
         for k, v in colors.items():
             if k in title: return v
-        return "Gray"
+        return None  # never invent a color
     
     def _detect_material(self, title: str, product: Dict, existing: Dict, *args) -> Optional[str]:
         """检测材质"""
@@ -2306,7 +2321,7 @@ class EbayPublisher:
         materials = {"wood": "Wood", "metal": "Metal", "plastic": "Plastic", "fabric": "Fabric"}
         for k, v in materials.items():
             if k in title: return v
-        return "Mixed Materials"
+        return None  # never invent a material
     
     def _detect_type(self, title: str, product: Dict, existing: Dict, *args) -> Optional[str]:
         """检测产品类型"""
