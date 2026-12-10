@@ -220,7 +220,21 @@ def _material_components_supported(source_value: str, live_values: list[str]) ->
     return material_exactly_matches_source(source_value, live_values)
 
 
-def _color_components_supported(source_value: str, live_values: list[str]) -> bool:
+def _title_preferred_component(source_value: str, title: str) -> str:
+    """Source color component named in the title, else the primary one."""
+    title_norm = f" {re.sub(r'[^a-z0-9]+', ' ', str(title or '').lower())} "
+    text = re.sub(r"\s+", " ", str(source_value or "")).strip()
+    for component in re.split(r"\s*(?:\+|,|/|&|\band\b)\s*", text, flags=re.IGNORECASE):
+        cleaned = str(component or "").strip(" .;:()[]")
+        key = re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
+        if key and f" {key} " in title_norm:
+            return cleaned
+    return primary_component(source_value)
+
+
+def _color_components_supported(
+    source_value: str, live_values: list[str], title: str = ""
+) -> bool:
     source = {
         _normalize_color_component(component)
         for component in _split_components(source_value)
@@ -236,7 +250,18 @@ def _color_components_supported(source_value: str, live_values: list[str]) -> bo
         return True
     # Single-value Color field holding the primary source color is faithful —
     # Color is intentionally unchanged by the exact-Material work.
-    return _primary_normalized(source_value, _normalize_color_component) in live
+    if _primary_normalized(source_value, _normalize_color_component) in live:
+        return True
+    # A non-primary source color is faithful only when the listing title
+    # names it too: "Black,Green" on a "... Bed Frame Green" listing must not
+    # be rewritten to Black just because Black is listed first.  Without that
+    # title evidence a lone non-primary component stays a real mismatch.
+    if title and live <= source:
+        title_norm = f" {re.sub(r'[^a-z0-9]+', ' ', str(title).lower())} "
+        return all(
+            f" {re.sub(r'[^a-z0-9]+', ' ', c).strip()} " in title_norm for c in live
+        )
+    return False
 
 
 def _infer_type(
@@ -507,14 +532,16 @@ def find_source_parameter_mismatches(
 
     source_color = _source_value(attributes, "Main Color", "Color", "颜色")
     live_color = _aspect_values(aspects.get("Color"))
-    if source_color and not _color_components_supported(source_color, live_color):
+    if source_color and not _color_components_supported(
+        source_color, live_color, source_title
+    ):
         mismatches.append(
             {
                 "field": "Color",
                 "source_key": "Main Color",
                 "current": live_color,
                 # Single-value aspect: never hand back "Black+Gold" verbatim.
-                "expected": primary_component(source_color),
+                "expected": _title_preferred_component(source_color, source_title),
                 "detail": (
                     f"Color is not source-faithful: live={live_color or 'missing'} "
                     f"vs GIGA Main Color={source_color}"

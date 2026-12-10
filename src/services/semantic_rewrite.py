@@ -10,6 +10,7 @@ Live writes require dual gate: CLI ``--apply`` AND
 from __future__ import annotations
 
 import copy
+import html
 import json
 import os
 import re
@@ -196,6 +197,38 @@ def _strip_html(text: str) -> str:
     t = re.sub(r"<[^>]+>", " ", text or "")
     t = re.sub(r"\s+", " ", t)
     return t.strip()
+
+
+def _claim_match_text(text: str) -> str:
+    t = str(text or "").lower()
+    t = re.sub(r"[\-_/–—]+", " ", t)
+    t = re.sub(r"(?<=\d),(?=\d{3}\b)", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def description_carries_violation(
+    description_html: str,
+    violations: list[dict[str, Any]],
+) -> bool:
+    """Whether any CRITICAL/HIGH claim text appears in the live description.
+
+    Conservative: a violation without usable claim text counts as present,
+    so the caller falls back to the full source rebuild.
+    """
+    body = f" {_claim_match_text(_strip_html(html.unescape(description_html or '')))} "
+    for v in violations or []:
+        if not isinstance(v, Mapping):
+            continue
+        if str(v.get("severity") or "").upper() not in {"CRITICAL", "HIGH"}:
+            continue
+        claim = str(v.get("claim_text") or "")
+        claim = re.split(r"\s*\(source:", claim, maxsplit=1)[0]
+        claim = _claim_match_text(claim)
+        if not claim:
+            return True
+        if re.search(rf"(?<![a-z0-9]){re.escape(claim)}(?![a-z0-9])", body):
+            return True
+    return False
 
 
 def _parse_json(raw: Any, default: Any = None) -> Any:
@@ -565,6 +598,34 @@ def _material_signature(raw: object) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(raw or "").strip().lower())
 
 
+def _source_material_signatures(
+    source_attrs: Mapping[str, Any] | None,
+    source_sheet: Mapping[str, Any] | None,
+) -> str:
+    """Concatenated signature blob of every source material token."""
+    parts: list[str] = []
+    for key, value in (source_attrs or {}).items():
+        if _is_materialish_aspect_key(key) or str(key) == "材质":
+            parts.append(str(value))
+    parts.extend(str(v) for v in (source_sheet or {}).get("materials") or [])
+    tokens = re.split(r"[,;/+|&]|\band\b", ",".join(parts).lower())
+    return "|" + "|".join(s for s in (_material_signature(t) for t in tokens) if s) + "|"
+
+
+def _aspect_values_grounded_in_source(
+    value: Any,
+    source_attrs: Mapping[str, Any] | None,
+    source_sheet: Mapping[str, Any] | None,
+) -> bool:
+    """True when every live value of an aspect is a source material token."""
+    values = [_material_signature(v) for v in _aspect_list(value)]
+    values = [v for v in values if v]
+    if not values:
+        return False
+    blob = _source_material_signatures(source_attrs, source_sheet)
+    return all(f"|{v}|" in blob for v in values)
+
+
 def _is_materialish_aspect_key(key: object) -> bool:
     """Whether an aspect key can introduce a material-family claim."""
     text = re.sub(r"\s+", " ", str(key or "").strip().lower())
@@ -842,6 +903,15 @@ def apply_aspect_fixes(
         for k in list(new_aspects.keys()):
             kl = str(k).lower()
             if kl in protected and _is_materialish_aspect_key(k) and kl != "material":
+                if _aspect_values_grounded_in_source(
+                    new_aspects.get(k), source_attrs, source_sheet
+                ):
+                    # The live value is already source-backed (e.g. Frame
+                    # Material=Rubberwood with source "mirror, rubberwood"):
+                    # swapping in the first source material would invent a
+                    # wrong part material.
+                    notes.append(f"semantic_material: protected {k} kept (source-backed)")
+                    continue
                 src = _source_upholstery_or_material(source_attrs, source_sheet)
                 if src and _is_simple_material_value(src):
                     resolved_src = resolve_material_value(src)
@@ -1726,8 +1796,37 @@ def plan_rewrite(conn, dajian, ebay, sku: str) -> RewritePlan | SkipResult:
         else:
             fix_notes.append("title: kept (no violation in title)")
 
+    # Description — keep the live copy when none of the claims live in it.
+    # A full source rebuild replaces curated copy with supplier marketing
+    # text (e.g. "Available in blue, pink, red..." on a pink-only listing), so
+    # it is only worth it when the description itself carries a violation.
+    keep_live_desc = False
+    kept_validation: dict[str, Any] = {}
+    if before_desc and not description_carries_violation(before_desc, violations):
+        kept_validation = validate_rewrite(
+            source_title=source_title,
+            source_description=source_desc,
+            source_attrs=source_attrs,
+            source_specs=source_specs,
+            new_title=new_title,
+            new_description=before_desc,
+            new_aspects=new_aspects,
+            conn=conn,
+            source_sheet=source_sheet,
+            applied_notes=list(fix_notes),
+        )
+        if kept_validation.get("passed"):
+            if new_title == before_title and new_aspects == before_aspects:
+                return SkipResult(
+                    sku=sku,
+                    code="no_change",
+                    reason="no title/aspect/description change after fixes; nothing to republish",
+                )
+            keep_live_desc = True
+            fix_notes.append("description: kept live copy (no violation in description)")
+
     # Description — deterministic rebuild
-    new_desc = build_description_from_source(
+    new_desc = before_desc if keep_live_desc else build_description_from_source(
         title=new_title,
         source_description=source_desc,
         attrs=source_attrs,
@@ -1757,7 +1856,7 @@ def plan_rewrite(conn, dajian, ebay, sku: str) -> RewritePlan | SkipResult:
             reason=f"description shrink ratio {shrink:.2f} < 0.40 (rebuild failure redline)",
         )
 
-    validation = validate_rewrite(
+    validation = kept_validation if keep_live_desc else validate_rewrite(
         source_title=source_title,
         source_description=source_desc,
         source_attrs=source_attrs,
