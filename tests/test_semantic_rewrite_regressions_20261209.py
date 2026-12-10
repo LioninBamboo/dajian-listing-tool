@@ -161,12 +161,12 @@ def _plan_env(monkeypatch):
 
 def test_plan_keeps_live_description_when_claim_only_in_aspects(_plan_env):
     result = _plan_env(
-        [{"claim_type": "semantic_capacity", "claim_text": "300 lbs", "severity": "HIGH"}],
-        {"Load Capacity": ["300 lbs"], "Color": ["Pink"]},
+        [{"claim_type": "semantic_capacity", "claim_text": "8 person", "severity": "HIGH"}],
+        {"Seating Capacity": ["8"], "Color": ["Pink"]},
     )
     assert isinstance(result, RewritePlan), getattr(result, "reason", result)
     assert result.after["description"] == LIVE_DESC
-    assert "Load Capacity" not in result.after["aspects"]
+    assert "Seating Capacity" not in result.after["aspects"]
     assert any("kept live copy" in n for n in result.notes)
 
 
