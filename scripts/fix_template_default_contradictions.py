@@ -198,7 +198,40 @@ WRONG_LEAF_MOVES = [
                                        "evidence": 'title "Solid Wood Rolling Coat Rack with Storage Basket"; Type Armoire'},
                                       ("1 x Armoire,", "1 x Coat Rack,"))),
 ]
-MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES, "h": WRONG_LEAF_MOVES}  # "c" resolves to CATEGORY_MOVES
+# Batch "i" (2026-12-09): listings whose Type was fixed by the aspect-only batches b/d/e.
+# Their template description still names the old Type ("PACKAGE INCLUDES 1 x Hutch",
+# "so the Bed Frame feels stable").  Same-leaf "moves": category unchanged, description only.
+def _desc_only(cat: tuple, old_type: str, *pairs) -> dict:
+    return _with_desc({"category": cat, "drop": [], "set": {},
+                       "evidence": f"template description still names the old Type {old_type!r}"}, *pairs)
+
+
+_COOPS = ("63108", "Cages, Hutches & Enclosures")
+_TABLES = ("38204", "Tables")
+STALE_TYPE_DESC = [
+    (MAIN, "W3166P506394", _desc_only(_COOPS, "Hutch", ("so the Hutch feels stable", "so the chicken coop feels stable"),
+                                      ("1 x Hutch", "1 x Chicken Coop"))),
+    (MAIN, "W773P506125", _desc_only(_COOPS, "Hutch", ("1 x Hutch", "1 x Chicken Coop"))),
+    (MAIN, "B2766P488714", _desc_only(("54235", "Chairs"), "Task Chair", ("1 x Task Chair,", "1 x Recliner,"))),
+    (MAIN, "W331P293305", _desc_only(("3199", "Bookcases"), "Bar Shelf", ("1 x Bar Shelf", "1 x Corner Shelf"))),
+    (MAIN, "N767P379702C", _desc_only(("115753", "Kitchen Carts"), "Circular Saw",
+                                      ("so the Circular Saw feels stable", "so the kitchen cart feels stable"),
+                                      ("1 x Circular Saw", "1 x Kitchen Cart"))),
+    (MAIN, "W6018P506376", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table,", "1 x Console Table,"))),
+    (MAIN, "N711P475187O", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table", "1 x Console Table"))),
+    (MAIN, "N711P475187B", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table", "1 x Console Table"))),
+    (MAIN, "W3081P440608", _desc_only(_TABLES, "Side Table", ("1 x Side Table", "1 x Coffee Table"))),
+    (MAIN, "W84091002", _desc_only(("20518", "Baskets, Pots, Window Boxes & Saucers"), "Bed Frame",
+                                   ("so the Bed Frame feels stable", "so the garden bed feels stable"),
+                                   ("1 x Bed Frame,", "1 x Raised Garden Bed,"))),
+    (MAIN, "W2530P419005", _desc_only(("38208", "Sofas, Armchairs & Couches"), "Dining Chair",
+                                      ("1 x Dining Chair,", "1 x Armchair,"))),
+    (MAIN, "N733P180011D", _desc_only(("32878", "Vanities & Makeup Tables"), "Combo Dresser",
+                                      ("1 x Combo Dresser,", "1 x Vanity Set,"))),
+    (MAIN, "W3192P412959", _desc_only(("71284", "Toilets"), "Back To Wall", ("1 x Back To Wall,", "1 x One-Piece Toilet,"))),
+    (MAIN, "W1333P488910", _desc_only(("54235", "Chairs"), "Accent Chair", ("1 x Accent Chair", "1 x Office Chair"))),
+]
+MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES, "h": WRONG_LEAF_MOVES, "i": STALE_TYPE_DESC}  # "c" -> CATEGORY_MOVES
 
 
 _WORD_GAP_RES = (
