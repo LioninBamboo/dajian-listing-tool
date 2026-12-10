@@ -118,7 +118,10 @@ import pytest
 
 import src.services.semantic_rewrite as sr
 from src.services.semantic_rewrite import RewritePlan, SkipResult, plan_rewrite
-from tests.test_semantic_rewrite import FakeDajian, FakeEbay, FakeSnapshot, _insert_sku, _mem_db
+try:
+    from tests.test_semantic_rewrite import FakeDajian, FakeEbay, FakeSnapshot, _insert_sku, _mem_db
+except ModuleNotFoundError:  # collected with rootdir-relative module names
+    from test_semantic_rewrite import FakeDajian, FakeEbay, FakeSnapshot, _insert_sku, _mem_db
 
 LIVE_DESC = "<div><p>Curated live copy for a pink kids bike with dual disc brakes.</p></div>"
 
@@ -186,3 +189,100 @@ def test_plan_skips_when_nothing_would_change(_plan_env):
     )
     assert isinstance(result, SkipResult)
     assert result.code == "no_change"
+
+
+# ── 2026-12-09 batch dry-run findings ─────────────────────────────────────
+
+from src.services.semantic_rewrite import _deterministic_source_counts
+
+
+def test_seat_count_ignores_decimals_and_measurement_fields():
+    counts = _deterministic_source_counts(
+        "Foldable sofa bed recliner",
+        "Seat Height: 16.95” Seat Width: 35.04”",
+        {"Seat Width": "35.04”", "Seat Height": "16.95”", "Assembled Height (in.)": "27.95"},
+        {},
+    )
+    assert "seat" not in counts
+
+
+def test_seat_count_still_read_from_explicit_fields():
+    assert _deterministic_source_counts("Sofa", "", {"Seats": "4 Seat"}, {})["seat"] == 4
+    assert _deterministic_source_counts("3-Seat Couch", "", {}, {})["seat"] == 3
+    assert _deterministic_source_counts("Bookcase", "", {"Number of Tiers": "5"}, {})["shelf"] == 5
+
+
+def test_source_backed_unprotected_material_fields_are_kept():
+    aspects = {
+        "Material": ["Linen"],
+        "Frame Material": ["Solid Wood"],
+        "Upholstery Material": ["Velvet"],
+    }
+    new_a, notes, _ = apply_aspect_fixes(
+        aspects,
+        violations=[{"claim_type": "semantic_material", "claim_text": "velvet", "severity": "CRITICAL"}],
+        source_attrs={"Main Material": "Linen"},
+        source_sheet={"materials": ["linen", "solid wood"]},
+        source_dims_trustworthy=True,
+        source_dims={},
+        protected_keys=set(),
+    )
+    assert new_a.get("Frame Material") == ["Solid Wood"]
+    assert "Upholstery Material" not in new_a
+
+
+def test_generator_prompts_make_perfect_for_optional_and_source_only():
+    from pathlib import Path
+
+    from src.services import garden_lifestyle_prompt as glp
+
+    garden = Path(glp.__file__).read_text(encoding="utf-8")
+    assert "Never invent a use scene" in garden
+    main = Path("qwen_optimizer.py").read_text(encoding="utf-8")
+    assert "Include all standard sections: Features, Perfect For" not in main
+    assert "never invent use cases" in main
+
+
+def test_material_tags_no_longer_expand_to_sturdy_filler():
+    from src.utils.conversion_copy import _expand_token
+
+    for tag in ("metal", "steel frame", "sturdy", "durable", "solid"):
+        out = _expand_token(tag, label="chair", title="Metal Dining Chair") or ""
+        assert "sturdy build is designed" not in out.lower()
+
+
+def test_variant_marketing_is_not_used_as_a_feature_bullet():
+    from scripts.audit_fix_active_listings import extract_source_feature_bullets
+
+    src = (
+        "<ul><li>Dual disc brakes give strong, consistent stopping power on any terrain</li>"
+        "<li>Multiple Colors for Boys &amp; Girls - Available in blue, pink, red, black, and green</li></ul>"
+        "<p>Available in two stylish colors, this lounge is both practical and elegant outdoors.</p>"
+    )
+    bullets = extract_source_feature_bullets(src)
+    assert any("disc brakes" in b for b in bullets)
+    assert not any("available in" in b.lower() or "multiple colors" in b.lower() for b in bullets)
+
+
+def test_powered_tools_do_not_get_built_in_power_access_claim():
+    from src.utils.conversion_copy import _expand_token
+
+    for tag in ("battery powered", "gasoline powered", "power cord", "electric power"):
+        out = _expand_token(tag, label="pump", title="Battery Powered Mini Pump") or ""
+        assert "built-in power access" not in out.lower()
+    out = _expand_token("usb charging station", label="end table", title="End Table with Charging Station") or ""
+    assert "built-in power access" in out.lower()
+
+
+def test_ebay_required_specific_is_restored_from_live_value():
+    from src.services.semantic_rewrite import _restore_ebay_required_aspects
+
+    exc = RuntimeError(
+        'product-only inventory update failed 400: {"message":"A user error has occurred. '
+        'The item specific Base Material is missing. Add Base Material to this listing"}'
+    )
+    aspects = {"Material": ["MDF"]}
+    restored = _restore_ebay_required_aspects(exc, aspects, {"Base Material": ["Wood"], "Material": ["Wood"]})
+    assert restored == ["Base Material"]
+    assert aspects == {"Material": ["MDF"], "Base Material": ["Wood"]}
+    assert _restore_ebay_required_aspects(RuntimeError("timeout"), {}, {"Base Material": ["Wood"]}) == []

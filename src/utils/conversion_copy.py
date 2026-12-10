@@ -171,8 +171,10 @@ def _expand_token(token: str, *, label: str, title: str, assembly: str = "", mat
          f"Thoughtful storage keeps everyday essentials organized so the top surface stays clean and usable."),
         (_UPHOLSTERY_TOKEN_PATTERN,
          f"Soft, inviting upholstery adds texture and comfort that elevates bedroom or living-room style."),
-        (r"metal|steel|iron frame|sturdy|durable|solid",
-         f"A sturdy build is designed for everyday use so the {label} feels stable and long-lasting."),
+        # 2026-12-09: removed the "metal|steel|sturdy|durable|solid" rule. It
+        # turned a bare material tag into "A sturdy build is designed for
+        # everyday use so the X feels stable and long-lasting" - a durability
+        # claim no source states, on 17 of 27 rebuilt descriptions.
         (r"wood|mdf|particle|oak|walnut|pine",
          f"Wood construction gives this {label} a clean, finished look."),
         (r"multi[\s-]*purpose|versatile|multi[\s-]*function",
@@ -189,7 +191,9 @@ def _expand_token(token: str, *, label: str, title: str, assembly: str = "", mat
          f"Flexible design adapts to daily lounging and overnight guests without needing a second piece of furniture."),
         (r"recline|rocker|swivel",
          f"Smooth motion features help you settle in and relax after a long day."),
-        (r"usb|charg|outlet|power",
+        # "power" alone matched "Battery Powered", "Gasoline-powered" and
+        # "Power Cord" on tools, which then claimed a USB/outlet feature.
+        (r"usb|charging\s*(?:station|port|outlet)|built[\s-]*in\s*charg|power\s*outlet|\boutlets?\b",
          f"Built-in power access keeps phones and devices charged right where you sit or work."),
         (r"glass|tempered",
          f"Glass elements create a bright, open look while showcasing décor inside or reflecting light in the room."),

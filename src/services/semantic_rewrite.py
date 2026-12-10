@@ -913,6 +913,18 @@ def apply_aspect_fixes(
             if _is_materialish_aspect_key(k)
         }
         drop_keys = materialish_keys - {"material"} - protected
+        # Keep material fields whose value the source itself states
+        # (Frame Material=Solid Wood with source "solid wood, linen"): dropping
+        # them removes true facts without fixing the flagged claim.
+        drop_keys = {
+            kl
+            for kl in drop_keys
+            if not any(
+                str(k).lower() == kl
+                and _aspect_values_grounded_in_source(v, source_attrs, source_sheet)
+                for k, v in new_aspects.items()
+            )
+        }
         # For protected material-ish keys that are still present: replace with source value
         for k in list(new_aspects.keys()):
             kl = str(k).lower()
@@ -1500,6 +1512,12 @@ def _source_dims(attrs: Mapping[str, Any], specs: Mapping[str, Any]) -> dict[str
         return {}
 
 
+_COUNT_MEASUREMENT_KEY_RE = re.compile(
+    r"width|height|depth|length|diameter|thickness|dimension|size|weight|"
+    r"capacity|load|\(in\.?\)|\(lbs?\.?\)|\binch|\bcm\b|\bmm\b"
+)
+
+
 def _deterministic_source_counts(
     title: str,
     description: str,
@@ -1521,7 +1539,9 @@ def _deterministic_source_counts(
     text = " ".join(text_parts)
     counts: dict[str, int] = {}
 
-    count_token = r"(?:\d+|" + "|".join(_COUNT_WORDS) + r")"
+    # ``(?<![\d.,])`` keeps decimals and thousands out: "16.95” Seat Height"
+    # must not read as "95 seats".
+    count_token = r"(?<![\d.,])(?:\d+|" + "|".join(_COUNT_WORDS) + r")"
     patterns = {
         "piece": rf"\b({count_token})\s*[- ]?pieces?\b",
         "shelf": rf"\b({count_token})(?:-[a-z]+)?\s+(?:[a-z-]+\s+){{0,4}}shelves?\b",
@@ -1544,7 +1564,13 @@ def _deterministic_source_counts(
     # Prefer explicit structured source fields over title/description tokens.
     for key, value in {**dict(attrs or {}), **dict(specs or {})}.items():
         key_l = str(key or "").lower()
-        match = re.search(r"(?<!\d)(\d+)(?:\.0+)?", str(value or ""))
+        # Measurement fields ("Seat Width", "Shelf Depth", "Door Height (in.)",
+        # "Wheel Diameter") carry sizes, not counts.
+        if _COUNT_MEASUREMENT_KEY_RE.search(key_l):
+            continue
+        # A count is a whole number, optionally followed by its noun ("4",
+        # "4 Seat", "3 Seats"); "35.04”" is a measurement.
+        match = re.fullmatch(r"\s*(\d+)(?:\.0+)?\s*(?:[a-z][a-z\s-]*)?\s*", str(value or ""), flags=re.IGNORECASE)
         if not match:
             continue
         number = int(match.group(1))
@@ -1978,6 +2004,29 @@ def _restore_from_backup(ebay, before: dict[str, Any], sku: str) -> None:
         ebay.publish_offer(offer_id)
 
 
+_EBAY_MISSING_SPECIFIC_RE = re.compile(r"item specific (.+?) is missing", re.IGNORECASE)
+
+
+def _restore_ebay_required_aspects(
+    exc: Exception, aspects: dict[str, Any], before_aspects: Mapping[str, Any]
+) -> list[str]:
+    """Put back live values for item specifics eBay reports as missing.
+
+    Mutates ``aspects``; returns the restored names ([] when nothing applies).
+    """
+    restored: list[str] = []
+    for name in _EBAY_MISSING_SPECIFIC_RE.findall(str(exc)):
+        name = name.strip().strip(".\"'")
+        if any(str(k).lower() == name.lower() for k in aspects):
+            continue
+        for k, v in before_aspects.items():
+            if str(k).lower() == name.lower() and _aspect_list(v):
+                aspects[k] = copy.deepcopy(v)
+                restored.append(k)
+                break
+    return restored
+
+
 def apply_rewrite(ebay, conn, plan: RewritePlan, *, cli_apply: bool = False) -> ApplyResult:
     """Push plan to eBay + update DB. Dual-gated. Staged writes with auto-rollback (gap 3)."""
     if not isinstance(plan, RewritePlan):
@@ -2040,7 +2089,19 @@ def apply_rewrite(ebay, conn, plan: RewritePlan, *, cli_apply: bool = False) -> 
     try:
         from scripts.audit_fix_active_listings import _put_inventory_product_only
 
-        _put_inventory_product_only(ebay, plan.sku, title, description, aspects)
+        try:
+            _put_inventory_product_only(ebay, plan.sku, title, description, aspects)
+        except Exception as put_exc:
+            # eBay's live required set is wider than our static table
+            # (2026-12-09: W3204P601589 category 260157 rejects a missing
+            # "Base Material"). Keep the live value for that one field and
+            # retry once: the field returns to what buyers already see, so
+            # nothing new is claimed.
+            restored = _restore_ebay_required_aspects(put_exc, aspects, plan.before.get("aspects") or {})
+            if not restored:
+                raise
+            plan.notes.append(f"required_live: kept live {restored} (eBay requires it)")
+            _put_inventory_product_only(ebay, plan.sku, title, description, aspects)
         put_ok = True
 
         if offer_id and hasattr(ebay, "update_offer_category"):

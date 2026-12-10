@@ -378,6 +378,22 @@ def description_has_visible_template_artifacts(description: str) -> bool:
     )
 
 
+# Variant marketing ("Available in blue, pink, red...", "two stylish colors",
+# "Multiple Colors for Boys & Girls") describes the supplier's whole product
+# line; on a single-variant listing it misstates what the buyer gets.
+_VARIANT_MARKETING_RE = re.compile(
+    r"\bavailable in\b[^.;:]{0,60}\b(?:colou?rs?|sizes?|styles?|finishes|options)\b"
+    r"|\bavailable in\b\s+[a-z]+(?:\s*,\s*[a-z]+)+"
+    r"|\b(?:multiple|several|various|many)\s+colou?rs\b"
+    r"|\bchoose\s+(?:from\s+|your\s+)?(?:favorite\s+)?colou?rs?\b",
+    re.IGNORECASE,
+)
+
+
+def is_variant_marketing(text: str) -> bool:
+    return bool(_VARIANT_MARKETING_RE.search(text or ""))
+
+
 def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -> list[str]:
     bullets = []
     seen = set()
@@ -386,6 +402,8 @@ def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -
         text = strip_html_text(raw_item)
         text = re.sub(r"\s+", " ", text).strip(" -•")
         if len(re.findall(r"[A-Za-z0-9]+", text)) < 5:
+            continue
+        if is_variant_marketing(text):
             continue
         normalized = text.casefold()
         if normalized in seen:
@@ -401,6 +419,8 @@ def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -
         # Section headings glue onto the first sentence after HTML stripping.
         text = re.sub(r"^(?:Product Features|Features|Specifications)\s+", "", text, flags=re.IGNORECASE)
         if len(re.findall(r"[A-Za-z0-9]+", text)) < 6:
+            continue
+        if is_variant_marketing(text):
             continue
         normalized = text.casefold()
         if normalized in seen:
