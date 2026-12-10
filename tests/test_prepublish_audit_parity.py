@@ -78,3 +78,30 @@ def test_audit_crash_fails_closed(monkeypatch):
 def test_apply_structured_fixes_skips_noop():
     out, notes = apply_structured_fixes({"aspects": {"Color": ["Black"]}}, {"Color": "Black"})
     assert notes == [] and out["aspects"]["Color"] == ["Black"]
+
+
+def test_parity_audit_skips_llm_fact_sheet(monkeypatch):
+    import scripts.audit_fix_active_listings as audit_mod
+    from src.utils import listing_fact_sheet as lfs
+
+    def no_llm(**kwargs):
+        raise AssertionError("FactSheet LLM must not run in pre-publish parity")
+
+    monkeypatch.setattr(lfs, "check_fact_sheet_violations", no_llm)
+    seen = {}
+    real = audit_mod.audit_single_product
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(audit_mod, "audit_single_product", spy)
+    draft = {
+        "title": "Solid Wood Side Table",
+        "description": "<h3>KEY FEATURES</h3><ul><li>Solid wood top</li></ul>",
+        "categoryId": "38205",
+        "aspects": {"Material": ["Solid Wood"]},
+    }
+    res = parity_mod.enforce_audit_parity("SKU-NOLLM", draft, source=SOURCE)
+    assert seen.get("skip_fact_sheet") is True
+    assert res["error"] is None
