@@ -141,7 +141,11 @@ IDENTITY_MOVES = [
         "rebuild_description": True,
         "drop": ["Age Group"],
         "set": {"Type": ["Dresser"], "Number of Drawers": ["3"], "Department": ["Kids"],
-                "Room": ["Bedroom", "Living Room"], "Mounting": ["Free Standing"]},
+                "Room": ["Bedroom"], "Mounting": ["Free Standing"]},
+        # GIGA's own copy has words cut out of it; restore only the missing word.
+        "desc_fixes": [("fine- wood", "fine wood"), ("dresser is ed to hold", "dresser is designed to hold"),
+                       ("the timeless of this dresser", "the timeless look of this dresser"),
+                       ("use it confidence", "use it with confidence")],
         "evidence": 'supplier "Kids 3 Drawer Dresser with Recessed Handle, Baby Nightstand for Bedroom"; '
                     'listed as "Compact White Wood TV Stand" in TV Stands',
     }),
@@ -156,6 +160,18 @@ IDENTITY_MOVES = [
     }),
 ]
 MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES}  # "c" resolves to CATEGORY_MOVES
+
+
+_WORD_GAP_RES = (
+    re.compile(r"[a-z]- (?!(?:and|or|to)\b|&)[a-z]"),  # "fine- wood", not "scratch- and heat-resistant"
+    re.compile(r"\b(?:is|are|was|were|be|been) ed\b", re.I),  # "is ed to hold"
+)
+
+
+def _supplier_word_gaps(html: str) -> list:
+    """Spots where GIGA's copy had a word cut out, e.g. "fine- wood", "is ed to hold"."""
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html or ""))
+    return [m.group(0) for rx in _WORD_GAP_RES for m in rx.finditer(text)]
 
 
 def _rebuilt_description(root: Path, sku: str, title: str, aspects: dict):
@@ -317,6 +333,13 @@ def run_category_moves(root: Path, args) -> int:
             if problem:
                 rec["problems"].append(problem)
             else:
+                for gap, fix in move.get("desc_fixes", []):
+                    if rebuilt.count(gap) != 1:
+                        rec["problems"].append(f"description fix {gap!r} found {rebuilt.count(gap)} times, expected 1")
+                    rebuilt = rebuilt.replace(gap, fix)
+                gaps = _supplier_word_gaps(rebuilt)
+                if gaps:
+                    rec["problems"].append(f"supplier text has missing words: {gaps}")
                 new_offer_desc = new_inv_desc = rebuilt
                 rec["description"] = {"old_len": len(offer_desc), "new_len": len(rebuilt),
                                       "new_text_start": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", rebuilt))[:400]}
