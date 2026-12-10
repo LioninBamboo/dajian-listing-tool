@@ -1632,9 +1632,10 @@ class RealEbayClient:
             ):
                 logging.warning(
                     "Offer %s PUT returned HTTP %s, but follow-up GET matches target category/description; "
-                    "treating as success",
+                    "treating as success (buyers may still see the old category): %s",
                     offer_id,
                     response.status_code,
+                    error_text[:500],
                 )
                 return True
 
