@@ -1792,6 +1792,35 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
             skip_canonicalize=preserve_approved_category,
         )
     )
+    # Same structured checks the daily live audit runs tomorrow: fix what is
+    # deterministic now, block the rest, so nothing goes live only to be
+    # flagged CRITICAL and "repaired" by a republish the next morning.
+    from src.services.prepublish_audit_parity import enforce_audit_parity
+
+    parity = enforce_audit_parity(
+        sku,
+        {
+            "title": title,
+            "description": description,
+            "categoryId": category_id,
+            "categoryName": category_name,
+            "aspects": completed_aspects,
+        },
+        source={
+            "title": source_title or product.get('title', ''),
+            "description": product.get('description', ''),
+            "attributes": product.get('attributes', {}) or {},
+            "specs": product.get('specs', {}) or {},
+            "images": product.get('images', []) or [],
+            "videos": product.get('videos', []) or [],
+        },
+    )
+    if parity["applied"]:
+        title = parity["draft"].get("title") or title
+        completed_aspects = dict(parity["draft"].get("aspects") or completed_aspects)
+        logger.info(f"  [AuditParity] applied: {parity['applied']}")
+    publish_blockers.extend(parity["blockers"])
+
     qc_candidate = {
         "title": title,
         "description": description,
