@@ -824,6 +824,10 @@ def extract_validated_numeric_aspect(aspects, key, *, max_value):
     return text, None, numeric_value
 
 
+class _SkipFactSheet(Exception):
+    """Internal: skip the FactSheet layer without touching its error path."""
+
+
 def audit_single_product(
     sku,
     title,
@@ -836,8 +840,13 @@ def audit_single_product(
     videos_raw=None,
     live_inventory=None,
     accept_package_conflict_as=None,
+    skip_fact_sheet=False,
 ):
-    """Audit a single product. Returns (issues, fixes) where fixes are actionable corrections."""
+    """Audit a single product. Returns (issues, fixes) where fixes are actionable corrections.
+
+    ``skip_fact_sheet`` skips the LLM-backed FactSheet layer (pre-publish
+    audit parity ignores semantic claims; the QC gate already checks them).
+    """
     issues = []
     fixes = {}  # {field: new_value} for aspects that need fixing
 
@@ -1588,6 +1597,8 @@ def audit_single_product(
 
     # ── Layer 2.5: Semantic fact-sheet guard (LLM extract → deterministic diff) ──
     try:
+        if skip_fact_sheet:
+            raise _SkipFactSheet()
         from src.utils.listing_fact_sheet import check_fact_sheet_violations
 
         _fs_conn = get_fact_sheet_conn()
@@ -1641,6 +1652,8 @@ def audit_single_product(
                     # "easy setup" or an inflatable frame.  Route this exact
                     # unsupported claim to the deterministic cleanup handler.
                     fixes["__hallucinated_foldable__"] = True
+    except _SkipFactSheet:
+        pass
     except Exception as e:
         print(f"FactSheet guard error for sku {sku}: {e}")
     
