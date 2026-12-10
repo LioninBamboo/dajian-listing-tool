@@ -51,6 +51,10 @@ def pytest_configure(config):
         "markers",
         "local_store_profile: read this checkout's store_profile.local.yaml (store-specific tests)",
     )
+    config.addinivalue_line(
+        "markers",
+        "audit_parity: run the real pre-publish audit-parity step instead of the pass-through",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +159,26 @@ def _isolate_test_databases(tmp_path, monkeypatch):
         monkeypatch.setattr(epm, "_POLICY_DB_PATH", str(collection))
     except Exception:
         pass
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _audit_parity_passthrough(monkeypatch, request):
+    """Pre-publish audit parity is a pass-through unless a test opts in.
+
+    Publish/analyze tests use synthetic drafts (no KEY FEATURES section, no
+    dimensions in copy) that the full live audit would rightly block; they
+    test other gates.  Parity itself is covered by test_prepublish_audit_parity.
+    """
+    if request.node.get_closest_marker("audit_parity"):
+        yield
+        return
+    import src.services.prepublish_audit_parity as parity_mod
+
+    def _passthrough(sku, draft, *, source):
+        return {"draft": dict(draft), "applied": [], "blockers": [], "error": None}
+
+    monkeypatch.setattr(parity_mod, "enforce_audit_parity", _passthrough)
     yield
 
 

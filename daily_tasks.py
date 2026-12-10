@@ -365,6 +365,27 @@ def analyze_collected_products(
                         videos=product.videos or [],
                         category_matcher=CATEGORY_MATCHER,
                     )
+                    # Apply the daily live audit's structured checks to the
+                    # draft (Material/Color/Assembly/measurements) so a
+                    # mismatch is fixed or blocked now, not flagged CRITICAL
+                    # and republished by autofix the day after publish.
+                    from src.services.prepublish_audit_parity import enforce_audit_parity
+
+                    parity = enforce_audit_parity(
+                        product.sku,
+                        opt_data,
+                        source={
+                            "title": product.title,
+                            "description": product.description or '',
+                            "attributes": attributes,
+                            "specs": specs,
+                            "images": product.images or [],
+                            "videos": product.videos or [],
+                        },
+                    )
+                    opt_data = parity["draft"]
+                    if parity["applied"]:
+                        logger.info(f"  [AuditParity] applied: {parity['applied']}")
                     qc_result = run_listing_qc(
                         sku=product.sku,
                         candidate=opt_data,
@@ -377,8 +398,12 @@ def analyze_collected_products(
                         category_matcher=CATEGORY_MATCHER,
                         fact_sheet_conn=fact_sheet_conn,
                     )
-                    blockers = qc_result["blockers"]
-                    
+                    blockers = list(qc_result["blockers"]) + list(parity["blockers"])
+                    opt_data["_audit_parity"] = {
+                        "applied": parity["applied"],
+                        "blockers": parity["blockers"],
+                    }
+
                     if not blockers:
                         break  # Passed gate
                         
