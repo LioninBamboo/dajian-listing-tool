@@ -704,7 +704,9 @@ class QwenOptimizer:
    - Start KEY FEATURES with our competitive advantages (from pain points above)
    - Make advantages prominent and specific (not generic)
    - Use confident language: "reinforced", "premium", "engineered for"
-   - Include all standard sections: Features, Perfect For, Specs, Package
+   - Include the standard sections: Features, Specs, Package. Include Perfect For ONLY when the source
+     itself names rooms/use cases/users; restate only those. If the source names none, omit the whole
+     Perfect For section — never invent use cases.
 
 3. **Aspects:** Fill all relevant Item Specifics with accurate values.
 
@@ -1361,10 +1363,10 @@ class QwenOptimizer:
      </ul>
    </div>
    
-   <!-- Perfect For Section -->
+   <!-- Perfect For Section: OPTIONAL — only when the source names use cases; otherwise omit this whole div -->
    <div style="padding:20px 25px;background:#f0f4f8">
      <h3 style="margin:0 0 12px;font-size:14px;color:#0d1b2a">PERFECT FOR</h3>
-     <p style="margin:0;color:#636e72">[Room types, use cases, who it's ideal for - 2-3 sentences]</p>
+     <p style="margin:0;color:#636e72">[Rooms / use cases / users exactly as the source states them]</p>
    </div>
    
    <!-- Specifications Table -->
