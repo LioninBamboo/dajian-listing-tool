@@ -68,6 +68,7 @@ def _audit(sku: str, source: Mapping[str, Any], draft: Mapping[str, Any]):
         ebay_client=None,
         images_raw=source.get("images"),
         videos_raw=source.get("videos"),
+        skip_fact_sheet=True,
     )
 
 
