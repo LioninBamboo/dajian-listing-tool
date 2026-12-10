@@ -130,8 +130,9 @@ only TEXT, and the system styles it. Return three copy fields:
   - "intro": one warm, benefit-led sentence introducing the product (plain text).
   - "features": an array of 4–6 short strings, each "Lead-in: benefit detail." (e.g.
     "Sturdy MGO Build: durable, natural-textured finish that ages beautifully outdoors."). Plain text only.
-  - "perfect_for": one or two sentences naming 2–3 real use scenes (patio, balcony, garden bed, sunroom,
-    entryway, for a pet) the product genuinely suits. Plain text.
+  - "perfect_for": OPTIONAL. Only if the supplier source itself names use scenes (patio, balcony, garden bed,
+    sunroom, entryway, for a pet), one or two sentences restating those scenes. If the source names none, return
+    an empty string "" — the card is then omitted. Never invent a use scene. Plain text.
 
 **VOICE — write like a lifestyle brand, sell the benefit:** Frame the TRUE source facts as buyer benefits with
 warm, aspirational language. You MAY use descriptive/aesthetic adjectives and benefit framing — sturdy, natural,
@@ -171,7 +172,7 @@ source doesn't state:
   "title": "75-80 char keyword-front-loaded SEO title, no brand name",
   "intro": "one warm benefit-led sentence, plain text",
   "features": ["Lead-in: benefit detail.", "Lead-in: benefit detail.", "..."],
-  "perfect_for": "one or two sentences of real use scenes, plain text",
+  "perfect_for": "use scenes stated in the source, or \"\" when the source names none",
   "aspects": {{ "Type": ["Planter"], "Material": ["Magnesium Oxide (MGO)"], "Color": ["Rust"], "Shape": ["Square"] }},
   "categoryId": "eBay numeric category id or null"
 }}"""
