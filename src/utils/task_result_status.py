@@ -197,6 +197,25 @@ def _is_health_check_item_level_failure(result: Any) -> bool:
     return saw_item_failure
 
 
+def _is_analyze_item_level_failure(result: Any) -> bool:
+    """True when analyze ran and only some SKUs failed QC/optimization.
+
+    ``analyze_collected_products`` marks each failed SKU ``ERROR`` and keeps
+    going, so ``failed > 0`` alongside ``success > 0`` is a per-SKU outcome
+    like reprice write errors. Treating it as a whole-run failure blocks the
+    downstream CRO chain for the day. When nothing succeeded the failures may
+    be systemic (LLM outage, broken prompt), so that stays ``failed``.
+    """
+
+    if not isinstance(result, Mapping):
+        return False
+    if str(result.get("status") or "").strip().lower() in _FAILURE_STATUSES:
+        return False
+    if result.get("error"):
+        return False
+    return _int_field(result, "failed") > 0 and _int_field(result, "success") > 0
+
+
 # Sub-task name -> recognizer for "completed run with item-level errors only".
 _ITEM_LEVEL_FAILURE_RECOGNIZERS = {
     "smart_reprice": _is_reprice_item_level_failure,
@@ -204,6 +223,7 @@ _ITEM_LEVEL_FAILURE_RECOGNIZERS = {
     "inventory_sync": _is_inventory_item_level_failure,
     "mi_snapshot": _is_mi_snapshot_item_level_failure,
     "health_check": _is_health_check_item_level_failure,
+    "analyze": _is_analyze_item_level_failure,
 }
 
 

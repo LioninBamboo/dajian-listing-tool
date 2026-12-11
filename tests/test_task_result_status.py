@@ -244,3 +244,47 @@ class TestHealthCheckItemLevelFailure:
         assert classify_daily_task_outcome(
             {"health_check": {"error": "Analytics timeout"}}
         ) == "failed"
+
+
+class TestAnalyzeItemLevelFailure:
+    """2026-12-10: 3/7 analyze QC failures turned daily_tasks into exit 1 and
+    the scheduler skipped the whole CRO chain for the day."""
+
+    def test_some_sku_qc_failures_are_partial_not_failed(self):
+        from src.utils.task_result_status import (
+            classify_daily_task_outcome,
+            exit_code_for_task_results,
+        )
+
+        results = {
+            "analyze": {
+                "success": 3, "failed": 7, "skipped": 0, "requested": 10,
+                "matched": 10, "skipped_corrupt": 0, "load_errors": 0,
+            },
+            "inventory": {"checked_count": 1496, "error_count": 0},
+            "smart_reprice": {"status": "ok", "summary": {"errors": 0}},
+        }
+        assert classify_daily_task_outcome(results) == "partial_success"
+        assert exit_code_for_task_results(results) == 2
+
+    def test_all_skus_failed_stays_failed(self):
+        from src.utils.task_result_status import classify_daily_task_outcome
+
+        assert classify_daily_task_outcome(
+            {"analyze": {"success": 0, "failed": 5, "matched": 5}}
+        ) == "failed"
+
+    def test_analyze_error_with_failures_stays_failed(self):
+        from src.utils.task_result_status import classify_daily_task_outcome
+
+        assert classify_daily_task_outcome(
+            {"analyze": {"success": 2, "failed": 1, "error": "db locked"}}
+        ) == "failed"
+
+    def test_partial_analyze_does_not_mask_other_task_failure(self):
+        from src.utils.task_result_status import classify_daily_task_outcome
+
+        assert classify_daily_task_outcome({
+            "analyze": {"success": 3, "failed": 7},
+            "listing_audit": {"error": "eBay 500"},
+        }) == "failed"
