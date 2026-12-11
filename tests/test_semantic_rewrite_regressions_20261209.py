@@ -286,3 +286,19 @@ def test_ebay_required_specific_is_restored_from_live_value():
     assert restored == ["Base Material"]
     assert aspects == {"Material": ["MDF"], "Base Material": ["Wood"]}
     assert _restore_ebay_required_aspects(RuntimeError("timeout"), {}, {"Base Material": ["Wood"]}) == []
+
+
+def test_material_is_written_verbatim_from_source():
+    from src.utils.source_parameter_alignment import material_exactly_matches_source
+
+    for src in ("Solid Wood", "Particle Board+MDF", "Rubber Wood"):
+        new_a, notes, _ = apply_aspect_fixes(
+            {"Material": ["Metal"]},
+            violations=[{"claim_type": "semantic_material", "claim_text": "metal", "severity": "CRITICAL"}],
+            source_attrs={"Main Material": src},
+            source_sheet={"materials": [src.lower()]},
+            source_dims_trustworthy=True,
+            source_dims={},
+            protected_keys=set(),
+        )
+        assert material_exactly_matches_source(src, new_a["Material"]), (src, new_a["Material"])

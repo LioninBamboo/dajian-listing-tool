@@ -882,6 +882,17 @@ def apply_aspect_fixes(
         elif main:
             resolved = resolve_material_value(main)
             label = _normalize_material_label(resolved)
+            # The daily audit requires Material to equal the supplier value
+            # verbatim ("Solid Wood", "Particle Board+MDF"). The primary-family
+            # label ("Wood", "Particle Board") passed here but became a
+            # source_aspect_mismatch CRITICAL the next morning (W331P309435,
+            # 2026-12-10).
+            from src.utils.source_parameter_alignment import material_exactly_matches_source
+
+            verbatim = re.sub(r"\s+", " ", main).strip()
+            if not material_exactly_matches_source(verbatim, [label]) and len(verbatim) <= 65:
+                label = verbatim
+                resolved = verbatim
             _set_aspect(new_aspects, "Material", label)
             if resolved != re.sub(r"\s+", " ", main.strip()):
                 notes.append(
@@ -931,9 +942,8 @@ def apply_aspect_fixes(
                     notes.append(f"semantic_material: protected {k} replaced ← {resolved_src}")
                 # else leave value for protect_and_fill later
         removed = _delete_aspect_keys(new_aspects, drop_keys)
-        if main and _is_simple_material_value(main):
-            resolved = resolve_material_value(main)
-            _set_aspect(new_aspects, "Material", _normalize_material_label(resolved))
+        # (A second Material write here re-applied the primary-family label and
+        # undid the verbatim source value set above. Removed 2026-12-10.)
         if removed:
             notes.append(f"semantic_material: removed aspects {removed}")
 

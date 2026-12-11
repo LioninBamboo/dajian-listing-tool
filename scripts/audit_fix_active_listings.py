@@ -2968,6 +2968,7 @@ def _send_audit_email(report, report_path):
     <h2>{heading}</h2>
     <div style="background:{banner_bg};color:#fff;padding:14px 18px;border-radius:6px;font-size:18px;font-weight:700;margin:8px 0 14px;">{banner_txt}</div>
     <p>{summary}</p>
+    {rules_health}
     <ul>
       <li>模式: {mode}</li>
       <li><b style="color:#c0392b;">CRITICAL: {critical}</b></li>
@@ -2994,6 +2995,10 @@ def _send_audit_email(report, report_path):
     </table>
     {transport_section}
     """.format(
+        rules_health=(
+            f"<p><b>{html.escape(report['rules_health']['line'])}</b></p>"
+            if report.get("rules_health") else ""
+        ),
         heading=html.escape(heading),
         banner_bg=_banner_bg,
         banner_txt=html.escape(_banner_txt),
@@ -5534,6 +5539,17 @@ def main(argv=None):
                 )
             )
             print(f"📋 Category remap needs-review: {review_path}")
+    if report["mode"] == "live_audit" and report["scope"] == "full":
+        # Done criterion (2026-12-10): rules-only CRITICAL 0 / HIGH <20 for 7 days.
+        try:
+            from src.utils.audit_health import record_full_audit, summary_line
+
+            _health = record_full_audit(report)
+            _health["line"] = summary_line(_health)
+            report["rules_health"] = _health
+            print(f"🩺 {_health['line']}")
+        except Exception as e:
+            print(f"⚠️ rules health tracking failed: {e}")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n📄 Full report: {report_path}")
 

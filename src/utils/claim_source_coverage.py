@@ -108,6 +108,15 @@ CLAIM_PARAPHRASE_SYNONYMS: tuple[frozenset[str], ...] = (
         "countertop friendly",
         "countertop-friendly",
     }),
+    # 2026-12-10: W3387P306326 "Cabinet With Lock ... combination lock" was
+    # flagged for Special Feature=Lockable.
+    frozenset({
+        "lockable",
+        "with lock",
+        "with a lock",
+        "combination lock",
+        "locking",
+    }),
 )
 
 NUMBER_WORDS: dict[str, str] = {
