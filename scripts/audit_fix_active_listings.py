@@ -848,6 +848,51 @@ class _SkipFactSheet(Exception):
     """Internal: skip the FactSheet layer without touching its error path."""
 
 
+_TEXT_AXIS_WORDS = {
+    "wide": "width", "width": "width",
+    "deep": "depth", "depth": "depth",
+    "high": "height", "height": "height", "tall": "height",
+    "long": "length", "length": "length",
+}
+_TEXT_DIM_RE = re.compile(
+    r"(\d{1,3}(?:\.\d+)?)\s*(?:inch(?:es)?|in\.?|\"|”|'')\s*(?:in\s+)?"
+    r"(wide|width|deep|depth|high|height|tall|long|length)\b",
+    re.IGNORECASE,
+)
+
+
+def source_text_dimension_axis_swap(source_description, structured_lwh) -> str:
+    """Detail string when the source copy states W/D/H that the structured
+    fields carry on different axes, else "".
+
+    Narrow by design: fires only when the copy names height, the copy's
+    numbers and the structured numbers are the same set (within 0.2 in), and
+    the structured height is not the copy's height, i.e. a pure axis swap,
+    not a different product size.
+    """
+    if not structured_lwh or any(v is None for v in structured_lwh):
+        return ""
+    text = strip_html_text(source_description or "")
+    stated: dict[str, float] = {}
+    for num, word in _TEXT_DIM_RE.findall(text):
+        axis = _TEXT_AXIS_WORDS[word.lower()]
+        stated.setdefault(axis, float(num))
+    if "height" not in stated or len(stated) < 3:
+        return ""
+    text_vals = sorted(stated.values())[:3]
+    struct_vals = sorted(float(v) for v in structured_lwh)
+    if len(text_vals) != 3 or any(abs(a - b) > 0.2 for a, b in zip(text_vals, struct_vals)):
+        return ""
+    struct_height = float(structured_lwh[2])
+    if abs(struct_height - stated["height"]) <= 1.0:
+        return ""
+    stated_txt = ", ".join(f"{axis} {val:g}" for axis, val in stated.items())
+    return (
+        f"Source copy states {stated_txt} in but structured fields give "
+        f"L/W/H {structured_lwh} (height {struct_height:g}) — axes swapped"
+    )
+
+
 def audit_single_product(
     sku,
     title,
@@ -1145,6 +1190,22 @@ def audit_single_product(
                 ),
             })
 
+    # Axis-swap trap (2026-12-10, W808P553305): the source copy says
+    # "35.8 inch wide, 11.8 inch deep, 35.8 inch height" while the structured
+    # fields carry the same numbers on the wrong axes (Height=11.8). The copy
+    # is the more specific statement, so do not "fix" live dims back to the
+    # structured axes; report the source instead. Weight checks still run.
+    source_dims_axis_swap = False
+    if source_dims_trustworthy:
+        swap_detail = source_text_dimension_axis_swap(description, assembled_axes)
+        if swap_detail:
+            source_dims_axis_swap = True
+            issues.append({
+                "type": "suspect_source_dimensions",
+                "severity": "HIGH",
+                "detail": f"{swap_detail}; dimension auto-fix suppressed",
+            })
+
     dim_checks = [
         ("Item Length", source_dims.get("length")),
         ("Item Width", source_dims.get("width")),
@@ -1152,7 +1213,7 @@ def audit_single_product(
     ]
 
     for aspect_key, source_val in dim_checks:
-        if source_val is None or not source_dims_trustworthy:
+        if source_val is None or not source_dims_trustworthy or source_dims_axis_swap:
             continue
 
         current_val_str, current_issue, current_num = extract_validated_numeric_aspect(
