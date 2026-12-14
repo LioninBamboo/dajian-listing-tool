@@ -115,6 +115,7 @@ from src.utils.publish_autofix import (
 )
 from src.utils.html_truncator import smart_truncate_html
 from src.utils.description_sentence_edit import remove_claim_from_description
+from src.utils.source_spec_consistency import RAW_ATTRIBUTE_ROW_RE as _RAW_ATTRIBUTE_ROW_RE
 from src.utils.listing_quality_gate import (
     classify_listing_profile,
     expected_store_brand,
@@ -404,6 +405,10 @@ def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -
         if len(re.findall(r"[A-Za-z0-9]+", text)) < 5:
             continue
         if is_variant_marketing(text):
+            continue
+        # Supplier characteristics like "Assembled Length (in.): 93.70" are
+        # spec rows, not selling points (166 live listings, 2026-12-13).
+        if _RAW_ATTRIBUTE_ROW_RE.match(text):
             continue
         normalized = text.casefold()
         if normalized in seen:

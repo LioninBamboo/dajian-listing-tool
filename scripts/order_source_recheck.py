@@ -52,6 +52,7 @@ from src.services.source_refresh import refresh_skus  # noqa: E402
 from src.utils.claim_diff_engine import build_source_constraints, detect_claim_violations  # noqa: E402
 from src.utils.dimension_helpers import validate_optional_item_depth_aspect  # noqa: E402
 from src.services.listing_qc import resolve_qc_profile  # noqa: E402
+from src.utils.source_spec_consistency import find_source_spec_consistency_issues  # noqa: E402
 from src.utils.store_profile import get_store_profile  # noqa: E402
 
 _EBAY_NS = "{urn:ebay:apis:eBLBaseComponents}"
@@ -179,9 +180,20 @@ def _fetch_live_content(ebay_client, sku: str, listing_id: str) -> dict | None:
         inventory = {}
     product = inventory.get("product") or {}
     if product.get("title"):
+        description = product.get("description") or ""
+        if not description:
+            # Buyers see the offer listingDescription; the main store leaves
+            # inventory product.description empty.
+            try:
+                for offer in ebay_client.get_offers_by_sku(sku) or []:
+                    if offer.get("listingDescription"):
+                        description = offer["listingDescription"]
+                        break
+            except Exception:
+                pass
         return {
             "title": product.get("title") or "",
-            "description": product.get("description") or "",
+            "description": description,
             "aspects": product.get("aspects") or {},
         }
 
@@ -340,6 +352,21 @@ def check_sku_against_fresh_source(conn, ebay_client, sku: str) -> list[dict]:
                     "detail": f"{violation.claim_text} in {violation.location} (source={violation.source_evidence})",
                 }
             )
+
+    for issue in find_source_spec_consistency_issues(
+        description=live["description"],
+        aspects=live["aspects"],
+        source_title=source_title or "",
+        source_description=source_description or "",
+        attributes=attributes,
+    ):
+        issues.append(
+            {
+                "type": issue.code,
+                "severity": "CRITICAL" if issue.severity == "BLOCKER" else "HIGH",
+                "detail": issue.message,
+            }
+        )
 
     qc_profile = resolve_qc_profile()
     if qc_profile == "furniture":

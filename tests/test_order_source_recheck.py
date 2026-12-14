@@ -422,3 +422,44 @@ def test_branded_email_subject_includes_store_name(recheck, monkeypatch):
 
     monkeypatch.setattr(recheck, "get_store_profile", lambda: StoreProfile(brand_name="GrovePop"))
     assert recheck._branded_email_subject("出单源复核") == "[GrovePop] 出单源复核"
+
+
+def test_recheck_flags_wrong_but_sourced_bed_values_from_offer_description(recheck, db_conn):
+    """Item 366682630928: inventory description empty, offer description carries
+    a raw attribute row; aspects narrow California King to King and put Foam in
+    Frame Material. Every word is in the source, so only consistency rules catch it."""
+    td = '<td style="padding:12px">'
+    db_conn.execute(
+        "INSERT INTO collected_products (sku, title, description, attributes, specs, videos, listing_id, logs, status, optimization) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            "W1820P510295",
+            "California King Upholstered Platform Bed Frame, Corduroy Padded, Metal Slat",
+            f"<table><tr>{td}Size</td>{td}California King Size</td></tr>"
+            f"<tr>{td}Material</td>{td}Steel, High-Density Foam, Corduroy</td></tr></table>",
+            json.dumps({"Material": "Foam", "Main Material": "Foam"}),
+            "{}",
+            "[]",
+            "366682630928",
+            "[]",
+            "PUBLISHED",
+            "{}",
+        ),
+    )
+
+    class OfferDescClient(FakeEbayClient):
+        def get_offers_by_sku(self, sku):
+            return [{"listingDescription": "<ul><li>Assembled Length (in.): 93.70</li></ul>"}]
+
+    ebay = OfferDescClient(
+        product={
+            "title": "California King Upholstered Bed",
+            "description": "",
+            "aspects": {"Compatible Mattress Size": ["King"], "Frame Material": ["Foam"], "Material": ["Foam"]},
+        }
+    )
+    issues = {i["type"]: i["severity"] for i in recheck.check_sku_against_fresh_source(db_conn, ebay, "W1820P510295")}
+    assert issues["bed_size_mismatch"] == "CRITICAL"
+    assert issues["frame_material_soft"] == "CRITICAL"
+    assert issues["source_material_conflict"] == "HIGH"
+    assert issues["raw_attribute_row_in_bullets"] == "HIGH"

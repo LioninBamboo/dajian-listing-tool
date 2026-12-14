@@ -4160,6 +4160,19 @@ def validate_listing_quality(
             )
         )
 
+    # ── Source-spec consistency (wrong-but-sourced values) ──
+    from src.utils.source_spec_consistency import find_source_spec_consistency_issues
+
+    issues.extend(
+        find_source_spec_consistency_issues(
+            description=description,
+            aspects=aspects,
+            source_title=source_title,
+            source_description=source_description,
+            attributes=attributes,
+        )
+    )
+
     # ── Layer 2 claim violations as quality issues ──
     stored_violations = list(source_facts.get("claim_violations") or [])
     existing_claim_keys = {
