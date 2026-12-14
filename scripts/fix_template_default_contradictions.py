@@ -159,7 +159,79 @@ IDENTITY_MOVES = [
                     'listed as "Modern Wooden Side Table" in Tables',
     }),
 ]
-MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES}  # "c" resolves to CATEGORY_MOVES
+# Batch "h" (2026-12-09, from the main-store Type scan): wrong leaf, all moves stay inside
+# Home & Garden (cross-meta moves failed for buyers).  Not here: W5108P421389 (already in
+# 57275 Trampolines; only the DB categoryName says Tables) and W465P288452 tire ramps
+# (the right leaf, 179661 Service Ramps, is in the eBay Motors tree).
+# The template "PACKAGE INCLUDES 1 x <Type>" line named the wrong Type too; desc_replace fixes it.
+# W3732P435536 / W5368P515524 stay in 22656 (right leaf): a same-leaf "move" so the description is fixed too.
+_ISLAND = _with_desc({"category": ("115753", "Kitchen Carts"), "drop": ["Voltage"], "set": {"Type": ["Kitchen Cart"]},
+                      "evidence": 'title "54\" Mobile Kitchen Island"; listed in 177000 Power Tool Sets as Type Circular Saw'},
+                     ("1 x Circular Saw,", "1 x Kitchen Island,"))
+WRONG_LEAF_MOVES = [
+    *[(MAIN, s, _ISLAND) for s in ["N767P417396E", "N767P417396W", "N767P417396B"]],
+    (MAIN, "W5368P497702", _with_desc({"category": ("20580", "Mirrors"), "drop": [],
+                                       "set": {"Type": ["Full-length Mirror"], "Mounting": ["Freestanding"]},
+                                       "evidence": 'title "Rotating Full Length Mirror with Clothes Rack, Freestanding"; '
+                                                   'listed in 175755 Fuel & Firewood as Type Battery'},
+                                      ("1 x Battery", "1 x Full Length Mirror with Clothes Rack"))),
+    (MAIN, "72986.00", _with_desc({"category": ("260928", "Benches"), "drop": [], "set": {"Type": ["Garden"]},
+                                   "evidence": 'title "MGO DOG BENCH, Outdoor Bench"; listed in 79683 Patio Furniture Cushions & Pads'},
+                                  ("so the Figurine feels stable", "so the bench feels stable"),
+                                  ("1 x Figurine", "1 x Dog Bench"))),
+    (MAIN, "W5398P520230", {"category": ("117413", "Holiday & Seasonal Decor Figurines"), "drop": [],
+                            "set": {"Type": ["Figurine"]},
+                            "evidence": 'title "Light Up Jack O Lantern Candy Bowl, Halloween Decor"; listed in 88057 Home Office Desks'}),
+    (MAIN, "W509P493621", _with_desc({"category": ("115625", "Vanities"), "drop": [],
+                                      "set": {"Type": ["Bathroom Vanity"], "Room": ["Bathroom"]},
+                                      "evidence": 'title "42 Inch Modern Bathroom Vanity"; listed in 32878 Vanities & Makeup Tables as Combo Dresser'},
+                                     ("1 x Combo Dresser,", "1 x Bathroom Vanity,"))),
+    (MAIN, "W2615P506442", {"category": ("71283", "Bathroom Sinks"), "drop": [],
+                            "set": {"Type": ["Undermount"], "Mounting": ["Undermount"]},
+                            "evidence": 'title "Sintered Stone Countertop & Undermount Ceramic Basin"; listed in 20487 Cabinets & Cupboards'}),
+    (MAIN, "W3732P435536", _with_desc({"category": ("22656", "Coat & Hat Racks"), "drop": [],
+                                       "set": {"Type": ["Entryway Bench Rack"]},
+                                       "evidence": 'title "Hall Tree with Bench and Shoe Storage, Entryway Bench with Coat Rack"; Type Book Stand'},
+                                      ("1 x Book Stand", "1 x Hall Tree"))),
+    (MAIN, "W5368P515524", _with_desc({"category": ("22656", "Coat & Hat Racks"), "drop": [],
+                                       "set": {"Type": ["Coat & Hat Racks"]},
+                                       "evidence": 'title "Solid Wood Rolling Coat Rack with Storage Basket"; Type Armoire'},
+                                      ("1 x Armoire,", "1 x Coat Rack,"))),
+]
+# Batch "i" (2026-12-09): listings whose Type was fixed by the aspect-only batches b/d/e.
+# Their template description still names the old Type ("PACKAGE INCLUDES 1 x Hutch",
+# "so the Bed Frame feels stable").  Same-leaf "moves": category unchanged, description only.
+def _desc_only(cat: tuple, old_type: str, *pairs) -> dict:
+    return _with_desc({"category": cat, "drop": [], "set": {},
+                       "evidence": f"template description still names the old Type {old_type!r}"}, *pairs)
+
+
+_COOPS = ("63108", "Cages, Hutches & Enclosures")
+_TABLES = ("38204", "Tables")
+STALE_TYPE_DESC = [
+    (MAIN, "W3166P506394", _desc_only(_COOPS, "Hutch", ("so the Hutch feels stable", "so the chicken coop feels stable"),
+                                      ("1 x Hutch", "1 x Chicken Coop"))),
+    (MAIN, "W773P506125", _desc_only(_COOPS, "Hutch", ("1 x Hutch", "1 x Chicken Coop"))),
+    (MAIN, "B2766P488714", _desc_only(("54235", "Chairs"), "Task Chair", ("1 x Task Chair,", "1 x Recliner,"))),
+    (MAIN, "W331P293305", _desc_only(("3199", "Bookcases"), "Bar Shelf", ("1 x Bar Shelf", "1 x Corner Shelf"))),
+    (MAIN, "N767P379702C", _desc_only(("115753", "Kitchen Carts"), "Circular Saw",
+                                      ("so the Circular Saw feels stable", "so the kitchen cart feels stable"),
+                                      ("1 x Circular Saw", "1 x Kitchen Cart"))),
+    (MAIN, "W6018P506376", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table,", "1 x Console Table,"))),
+    (MAIN, "N711P475187O", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table", "1 x Console Table"))),
+    (MAIN, "N711P475187B", _desc_only(_TABLES, "Bar Table", ("1 x Bar Table", "1 x Console Table"))),
+    (MAIN, "W3081P440608", _desc_only(_TABLES, "Side Table", ("1 x Side Table", "1 x Coffee Table"))),
+    (MAIN, "W84091002", _desc_only(("20518", "Baskets, Pots, Window Boxes & Saucers"), "Bed Frame",
+                                   ("so the Bed Frame feels stable", "so the garden bed feels stable"),
+                                   ("1 x Bed Frame,", "1 x Raised Garden Bed,"))),
+    (MAIN, "W2530P419005", _desc_only(("38208", "Sofas, Armchairs & Couches"), "Dining Chair",
+                                      ("1 x Dining Chair,", "1 x Armchair,"))),
+    (MAIN, "N733P180011D", _desc_only(("32878", "Vanities & Makeup Tables"), "Combo Dresser",
+                                      ("1 x Combo Dresser,", "1 x Vanity Set,"))),
+    (MAIN, "W3192P412959", _desc_only(("71284", "Toilets"), "Back To Wall", ("1 x Back To Wall,", "1 x One-Piece Toilet,"))),
+    (MAIN, "W1333P488910", _desc_only(("54235", "Chairs"), "Accent Chair", ("1 x Accent Chair", "1 x Office Chair"))),
+]
+MOVE_BATCHES = {"c": None, "f": IDENTITY_MOVES, "h": WRONG_LEAF_MOVES, "i": STALE_TYPE_DESC}  # "c" -> CATEGORY_MOVES
 
 
 _WORD_GAP_RES = (
