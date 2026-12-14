@@ -714,3 +714,51 @@ class TestFauxAndPuLeatherNoDoublePrefix:
         )
         assert row is not None
         assert row["expected"] == ["Faux Leather"]
+
+
+class TestMaterialFixesTheDailyWriteBackMustKeep:
+    """2026-12-13: the daily source-parameter write-back undid 86 hand fixes."""
+
+    @staticmethod
+    def _material(attributes, aspects, *, description="", material_aspect=None, available=True):
+        rows = find_source_parameter_mismatches(
+            source_attributes=attributes,
+            source_title="Chenille Curved Sectional Sofa",
+            source_description=description,
+            candidate_aspects=aspects,
+            category_id="38208",
+            material_aspect=material_aspect,
+            aspect_metadata_available=available,
+        )
+        return next((r for r in rows if r["field"] == "Material"), None)
+
+    def test_soft_material_not_re_added_on_leaf_without_material_aspect(self):
+        # Custom Material renders as "Frame Material" on Sofas 38208.
+        aspects = {"Upholstery Fabric": ["Chenille"]}
+        assert self._material({"Main Material": "Chenille"}, aspects) is None
+        assert self._material({"Main Material": "Foam+Spring"}, aspects) is None
+        assert self._material({"Main Material": "Corduroy"}, aspects) is None
+
+    def test_rigid_source_material_still_written_on_custom_leaf(self):
+        row = self._material({"Main Material": "Metal"}, {})
+        assert row is not None and row["expected"] == ["Metal"]
+
+    def test_soft_material_still_required_when_category_has_material_aspect(self):
+        meta = {"aspectConstraint": {"aspectMode": "FREE_TEXT", "itemToAspectCardinality": "SINGLE"}}
+        row = self._material({"Main Material": "Chenille"}, {}, material_aspect=meta)
+        assert row is not None and row["expected"] == ["Chenille"]
+
+    def test_soft_material_not_skipped_when_taxonomy_unknown(self):
+        row = self._material({"Main Material": "Chenille"}, {}, available=False)
+        assert row is not None
+
+    def test_live_material_following_spec_table_is_kept(self):
+        # N733P427029D: Main Material "Wood", spec table "Plywood+Rubber Wood".
+        description = "<table><tr><td>Material</td><td>Plywood+Rubber Wood</td></tr></table>"
+        aspects = {"Material": ["Plywood, Rubberwood"]}
+        assert self._material({"Main Material": "Wood"}, aspects, description=description) is None
+
+    def test_live_material_missing_a_spec_table_material_is_still_flagged(self):
+        description = "<table><tr><td>Material</td><td>Plywood+Rubber Wood</td></tr></table>"
+        row = self._material({"Main Material": "Wood"}, {"Material": ["Plywood"]}, description=description)
+        assert row is not None

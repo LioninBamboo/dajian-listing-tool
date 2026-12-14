@@ -432,6 +432,54 @@ def resolve_material_write(
     }
 
 
+_SOFT_SOURCE_MATERIAL_RE = re.compile(
+    r"\b(?:fabric|foam|leather|velvet|linen|polyester|cotton|chenille|boucle|bouclé|corduroy|teddy|"
+    r"sherpa|fur|suede|microfiber|sponge|faux|upholster\w*|vinyl|pu|textile|mesh|oxford)\b",
+    re.IGNORECASE,
+)
+
+
+def _soft_material_on_custom_aspect(
+    source_material: str,
+    *,
+    material_aspect: Mapping[str, Any] | None,
+    metadata_available: bool,
+) -> bool:
+    """True when the category has no Material aspect and the source material is upholstery only.
+
+    eBay shows a custom "Material" on such leaves (Sofas 38208, Chairs 54235,
+    Bar Stools 103431) as "Frame Material", so writing "Chenille" there tells
+    buyers the frame is chenille.  A listing that leaves Material off is
+    faithful and must not get it re-added; a wrong soft value that is present
+    ("Leather" for PU) is still corrected.
+    """
+    from src.utils.publish_source_aspect_guard import _RIGID_FRAME_MATERIAL_RE
+
+    if not metadata_available or material_aspect is not None:
+        return False
+    return bool(_SOFT_SOURCE_MATERIAL_RE.search(source_material)) and not _RIGID_FRAME_MATERIAL_RE.search(
+        source_material
+    )
+
+
+def _material_follows_spec_table(source_description: str, live_material: list[str]) -> bool:
+    """True when the live Material states every material of the source spec table.
+
+    GIGA's structured "Main Material" sometimes disagrees with the spec table in
+    the same source ("Wood" vs "Plywood+Rubber Wood"); the listing then follows
+    the more specific table, and that must not be "corrected" back.
+    """
+    from src.utils.source_spec_consistency import canonical_materials, missing_materials, parse_source_spec_table
+
+    if not live_material or not source_description:
+        return False
+    table = parse_source_spec_table(source_description)
+    table_mats = canonical_materials(table.get("material") or table.get("main material") or "")
+    if not table_mats:
+        return False
+    return not missing_materials(table_mats, canonical_materials(" ".join(live_material)))
+
+
 def find_source_parameter_mismatches(
     *,
     source_attributes: Mapping[str, Any] | None,
@@ -482,7 +530,17 @@ def find_source_parameter_mismatches(
     ):
         source_material = specific_upholstery
     live_material = _aspect_values(aspects.get("Material"))
-    if source_material and not material_exactly_matches_source(source_material, live_material):
+    if (
+        source_material
+        and not material_exactly_matches_source(source_material, live_material)
+        and not _material_follows_spec_table(source_description, live_material)
+        and not (
+            not live_material
+            and _soft_material_on_custom_aspect(
+                source_material, material_aspect=material_aspect, metadata_available=aspect_metadata_available
+            )
+        )
+    ):
         resolution = resolve_material_write(
             source_material,
             aspect_meta=material_aspect,

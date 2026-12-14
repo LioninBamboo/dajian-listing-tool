@@ -4022,3 +4022,50 @@ def test_seating_capacity_keep_list_includes_stool():
     assert should_remove("modern chenille sofa") is False
     assert should_remove("dining chair set of 2") is False
 
+
+
+def test_description_rebuild_uses_live_dims_when_source_dims_are_the_carton():
+    # W834P514621: assembled == package (15 x 15 x 43); the live specifics were
+    # hand-corrected to 88 x 33 x 29 and the rebuild must not print the carton.
+    from scripts.audit_fix_active_listings import attrs_with_live_dims_when_source_is_carton
+
+    attrs = {
+        "Assembled Length (in.)": "15.00",
+        "Assembled Width (in.)": "15.00",
+        "Assembled Height (in.)": "43.00",
+        "Main Material": "Chenille",
+    }
+    specs = {"Package Length (in.)": "15.0", "Package Width (in.)": "15.0", "Package Height (in.)": "43.0"}
+    aspects = {"Item Length": ["88.0 in"], "Item Width": ["33.0 in"], "Item Height": ["29.0 in"]}
+    out = attrs_with_live_dims_when_source_is_carton(attrs, specs, aspects)
+    assert (out["Assembled Length (in.)"], out["Assembled Width (in.)"], out["Assembled Height (in.)"]) == (
+        "88", "33", "29"
+    )
+    assert out["Main Material"] == "Chenille"
+    assert attrs["Assembled Length (in.)"] == "15.00"  # input not mutated
+
+    no_live = attrs_with_live_dims_when_source_is_carton(attrs, specs, {})
+    assert not any(k.startswith("Assembled") for k in no_live)
+
+
+def test_description_rebuild_keeps_trustworthy_source_dims():
+    from scripts.audit_fix_active_listings import attrs_with_live_dims_when_source_is_carton
+
+    attrs = {"Assembled Length (in.)": "71", "Assembled Width (in.)": "36", "Assembled Height (in.)": "16"}
+    specs = {"Package Length (in.)": "39.6", "Package Width (in.)": "15.1", "Package Height (in.)": "14.5"}
+    aspects = {"Item Length": ["10 in"], "Item Width": ["10 in"], "Item Height": ["10 in"]}
+    assert attrs_with_live_dims_when_source_is_carton(attrs, specs, aspects) == attrs
+
+
+def test_feature_bullets_skip_supplier_spec_dump_sentences():
+    # W2519P486105 (2026-12-13 write-back): the sentence fallback turned the
+    # GIGA spec block into KEY FEATURES bullets with Chinese labels.
+    from scripts.audit_fix_active_listings import extract_source_feature_bullets
+
+    source = (
+        "<p>Breathable Chenille Texture: the soft upholstery feels warm and is easy to maintain every day.</p>"
+        "<p>产品规格 基础信息 Item Code: W2519P486105 产品类型: Single Box Product 产品名称: Armless Accent Chair for Living Room.</p>"
+        "<p>Assembled Length (in.): 34.65 Assembled Width (in.): 27.56 Assembled Height (in.): 33.86 Product Weight (lbs.): 35.27.</p>"
+    )
+    bullets = extract_source_feature_bullets(source)
+    assert bullets == ["Breathable Chenille Texture: the soft upholstery feels warm and is easy to maintain every day."]

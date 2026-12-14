@@ -395,6 +395,12 @@ def is_variant_marketing(text: str) -> bool:
     return bool(_VARIANT_MARKETING_RE.search(text or ""))
 
 
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_RAW_ATTRIBUTE_RUN_RE = re.compile(
+    r"\((?:in|inch|inches|lbs?|cm|mm|kg|ft|g|oz)\.?\)\s*:\s*[\d.,]+", re.IGNORECASE
+)
+
+
 def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -> list[str]:
     bullets = []
     seen = set()
@@ -426,6 +432,11 @@ def extract_source_feature_bullets(source_description: str, *, limit: int = 6) -
         if len(re.findall(r"[A-Za-z0-9]+", text)) < 6:
             continue
         if is_variant_marketing(text):
+            continue
+        # The supplier spec dump ("产品规格 基础信息 Item Code: ..." and runs of
+        # "Assembled Length (in.): 34.65 ...") splits into "sentences" too; it
+        # shipped as KEY FEATURES on 6 live chairs (2026-12-13 write-back).
+        if _CJK_RE.search(text) or _RAW_ATTRIBUTE_RUN_RE.search(text):
             continue
         normalized = text.casefold()
         if normalized in seen:
@@ -3164,6 +3175,44 @@ def rebuild_specifications_table(attrs, specs, aspects, assembly_required=None, 
     return html
 
 
+_SOURCE_DIM_KEY_RE = re.compile(
+    r"^(?:assembled|overall|product)?\s*(?:length|width|height|depth)\b|^product dimensions$", re.IGNORECASE
+)
+
+
+def attrs_with_live_dims_when_source_is_carton(attrs, specs, aspects):
+    """Source attrs for a description rebuild, minus carton sizes posing as product sizes.
+
+    When the supplier's assembled L/W/H equal the package L/W/H on every axis
+    (the same test as the ``suspect_source_dimensions`` guard), the rebuilt
+    SPECIFICATIONS row would print the carton (W834P514621: 15 x 15 x 43 for an
+    88 x 33 x 29 sectional).  The live Item Length/Width/Height were checked by
+    hand, so they replace the source values; with no live dims the row is dropped.
+    """
+    from src.utils.dimension_helpers import extract_all_dimensions
+
+    attrs = dict(attrs or {})
+    specs = specs or {}
+    dims = extract_all_dimensions(attrs)
+    assembled = [dims.get("length"), dims.get("width"), dims.get("height")]
+    package = []
+    for axis in ("Length", "Width", "Height"):
+        raw = specs.get(f"Package {axis} (in.)") or attrs.get(f"Package {axis} (in.)")
+        package.append(extract_num(raw) if raw else None)
+    if any(v is None for v in assembled + package):
+        return attrs
+    if not all(abs(a - p) <= 0.15 for a, p in zip(assembled, package)):
+        return attrs
+    for key in [k for k in attrs if _SOURCE_DIM_KEY_RE.match(str(k).strip())]:
+        attrs.pop(key)
+    live = [first_aspect_text(aspects or {}, f"Item {axis}") for axis in ("Length", "Width", "Height")]
+    live_nums = [extract_num(v) if v else None for v in live]
+    if all(v for v in live_nums):
+        for axis, value in zip(("Length", "Width", "Height"), live_nums):
+            attrs[f"Assembled {axis} (in.)"] = f"{value:g}"
+    return attrs
+
+
 def build_structured_description_from_source(
     title,
     source_description,
@@ -3182,6 +3231,7 @@ def build_structured_description_from_source(
     """
     from src.utils.conversion_copy import build_conversion_feature_bullets, is_thin_key_features_description
 
+    attrs = attrs_with_live_dims_when_source_is_carton(attrs, specs, aspects)
     if feature_bullets:
         bullets = [str(b).strip() for b in feature_bullets if str(b).strip()]
     else:
@@ -3642,6 +3692,13 @@ def fix_listing_on_ebay(
                 aspects,
                 feature_bullets=source_feature_bullets or None,
             )
+            if rebuilt_description and (
+                description_is_raw_source_dump(rebuilt_description) or _CJK_RE.search(rebuilt_description)
+            ):
+                results.append(
+                    f"ERROR [{sku}]: source parameter description rebuild still carries raw supplier text — not pushed"
+                )
+                continue
             if rebuilt_description:
                 rebuilt_description = sanitize_generated_description_html(rebuilt_description)
                 if rebuilt_description != description:
