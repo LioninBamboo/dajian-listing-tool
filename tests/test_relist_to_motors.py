@@ -49,9 +49,10 @@ def test_plan_blocks_when_part_number_unknown():
 
 
 def test_plan_blocks_when_motors_offer_already_exists():
-    motors = dict(US_OFFER, offerId="2", marketplaceId="EBAY_MOTORS_US")
-    plan = mod.plan_move("W465P288452", MOVE, _inv(), [US_OFFER, motors], RULES, 0)
-    assert plan["result"] == "BLOCKED"
+    for name in ("EBAY_MOTORS", "EBAY_MOTORS_US"):
+        motors = dict(US_OFFER, offerId="2", marketplaceId=name)
+        plan = mod.plan_move("W465P288452", MOVE, _inv(), [US_OFFER, motors], RULES, 0)
+        assert plan["result"] == "BLOCKED"
 
 
 def test_plan_blocks_without_published_us_offer():
@@ -61,8 +62,16 @@ def test_plan_blocks_without_published_us_offer():
 
 def test_new_offer_keeps_terms_and_switches_marketplace():
     p = mod.new_offer_payload("W465P288452", MOVE, US_OFFER)
-    assert p["marketplaceId"] == "EBAY_MOTORS_US"
+    assert p["marketplaceId"] == "EBAY_MOTORS"  # Inventory API enum; EBAY_MOTORS_US is rejected
     assert p["categoryId"] == "179661"
     for key in ("availableQuantity", "pricingSummary", "listingPolicies", "merchantLocationKey", "listingDescription"):
         assert p[key] == US_OFFER[key]
     assert "offerId" not in p and "listing" not in p
+
+
+def test_plan_fills_upc_only_when_item_has_no_identifier():
+    plan = mod.plan_move("W465P288452", MOVE, _inv(), [US_OFFER], RULES, 0)
+    assert plan["product_upc_set"] == ["Does not apply"]  # Motors publish rejects a missing UPC
+    inv = _inv()
+    inv["product"]["upc"] = ["012345678905"]
+    assert mod.plan_move("W465P288452", MOVE, inv, [US_OFFER], RULES, 0)["product_upc_set"] is None

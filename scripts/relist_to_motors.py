@@ -1,12 +1,12 @@
 """Move a main-store listing into an eBay Motors category (category tree 100).
 
 An offer's marketplace cannot change, and Motors categories only accept
-EBAY_MOTORS_US offers, so this is a relist: a new EBAY_MOTORS_US offer for the
+Motors-marketplace offers, so this is a relist: a new EBAY_MOTORS offer for the
 same SKU is published (new listing ID) and the old EBAY_US offer is withdrawn.
 
 Default is a read-only dry run. --apply (only after user approval), per SKU:
 backup -> inventory PUT with the Motors aspects -> create + publish the
-EBAY_MOTORS_US offer -> GetItem the new listing -> withdraw and delete the old
+EBAY_MOTORS offer -> GetItem the new listing -> withdraw and delete the old
 EBAY_US offer (a leftover unpublished US offer could be republished later and
 duplicate the item) -> GetItem the old listing -> DB update. A failure before
 the old offer is withdrawn rolls back: the new offer is withdrawn/deleted and
@@ -29,7 +29,10 @@ from pathlib import Path
 
 import requests
 
-MOTORS_MARKETPLACE = "EBAY_MOTORS_US"
+# Inventory API MarketplaceEnum spells it EBAY_MOTORS (Taxonomy/Account use EBAY_MOTORS_US).
+MOTORS_MARKETPLACE = "EBAY_MOTORS"
+_MOTORS_NAMES = {"EBAY_MOTORS", "EBAY_MOTORS_US"}
+UPC_UNAVAILABLE = "Does not apply"
 
 # sku -> plan. Aspects are set/dropped on the shared inventory item.
 MOVES = {
@@ -77,11 +80,11 @@ def plan_move(sku: str, move: dict, inv: dict, offers: list, rules: dict, sold: 
     """Pure: build the dry-run plan and its problems from what was read."""
     problems = []
     us = [o for o in offers if o.get("marketplaceId") == "EBAY_US"]
-    motors = [o for o in offers if o.get("marketplaceId") == MOTORS_MARKETPLACE]
+    motors = [o for o in offers if o.get("marketplaceId") in _MOTORS_NAMES]
     if len(us) != 1 or us[0].get("status") != "PUBLISHED":
         problems.append(f"expected one PUBLISHED EBAY_US offer, found {[(o.get('offerId'), o.get('status')) for o in us]}")
     if motors:
-        problems.append(f"an EBAY_MOTORS_US offer already exists: {[o.get('offerId') for o in motors]}")
+        problems.append(f"a Motors offer already exists: {[o.get('offerId') for o in motors]}")
     if not rules["leaf"]:
         problems.append(f"{move['category']} is not a leaf in the Motors tree")
 
@@ -100,6 +103,11 @@ def plan_move(sku: str, move: dict, inv: dict, offers: list, rules: dict, sold: 
             problems.append(f"{name} takes one value, has {vals}")
         if r["mode"] == "SELECTION_ONLY" and vals and not set(vals) <= set(r["values"]):
             problems.append(f"{name} values {vals} not in the Motors list")
+
+    # Motors publish demands a UPC (eBay error "The UPC field is missing");
+    # without a real one, eBay's own "Does not apply" is the accepted value.
+    product = inv.get("product") or {}
+    product_upc = None if (product.get("upc") or product.get("ean")) else [UPC_UNAVAILABLE]
 
     old = us[0] if us else {}
     new_offer = {
@@ -121,6 +129,7 @@ def plan_move(sku: str, move: dict, inv: dict, offers: list, rules: dict, sold: 
         "sold_lines": sold,
         "aspects_dropped": {k: before[k] for k in move["drop"] if k in before},
         "aspects_set": {k: v for k, v in after.items() if before.get(k) != v},
+        "product_upc_set": product_upc,
         "aspects_after": after,
         "new_offer": new_offer,
         "steps": [
@@ -138,7 +147,7 @@ def plan_move(sku: str, move: dict, inv: dict, offers: list, rules: dict, sold: 
 
 
 def new_offer_payload(sku: str, move: dict, old: dict) -> dict:
-    """The EBAY_MOTORS_US offer: the old offer's commercial terms, new marketplace and leaf."""
+    """The EBAY_MOTORS offer: the old offer's commercial terms, new marketplace and leaf."""
     payload = {
         "sku": sku,
         "marketplaceId": MOTORS_MARKETPLACE,
@@ -173,6 +182,8 @@ def apply_move(root: Path, ebay, trading, sku: str, move: dict, plan: dict, inv:
 
     new_inv = sanitize_weight(deepcopy(inv))
     new_inv["product"]["aspects"] = plan["aspects_after"]
+    if plan.get("product_upc_set"):
+        new_inv["product"]["upc"] = plan["product_upc_set"]
     new_offer_id = new_listing = None
     try:
         resp = _put_inventory_snapshot(ebay, sku, new_inv)
