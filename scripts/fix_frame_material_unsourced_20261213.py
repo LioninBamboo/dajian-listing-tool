@@ -199,7 +199,8 @@ def transform(aspects: dict, action: str, value: str | None, no_material_leaf: b
     return relocate_soft_material(out) if no_material_leaf else out
 
 
-def run_one(conn, ebay, sku: str, listing_id: str, apply: bool, required_cache: dict) -> dict:
+def run_one(conn, ebay, sku: str, listing_id: str, apply: bool, required_cache: dict,
+            override: str | None = None) -> dict:
     from scripts.backfill_vanity_qc_fixes import sanitize_inventory_payload
     from src.services.live_listing_writes import (
         _claim_strip_required_aspect_names,
@@ -251,6 +252,9 @@ def run_one(conn, ebay, sku: str, listing_id: str, apply: bool, required_cache: 
     no_material_leaf = "Material" not in names
     values, snippets = frame_evidence(src_title, src_desc)
     action, value = decide(values, required_cache[cat])
+    if override:  # hand-checked value (e.g. frame metal in a mislabelled source field)
+        action, value = "SET", override
+        snippets = [f"override: {override}"] + snippets
     rec.update(category=cat, action=action, target=value, evidence=snippets)
     if action == "MANUAL":
         return {**rec, "result": "MANUAL", "candidates": values,
@@ -328,6 +332,8 @@ def main() -> int:
     parser.add_argument("--scan", default=str(DEFAULT_SCAN))
     parser.add_argument("--only", nargs="*")
     parser.add_argument("--skip", nargs="*", default=[])
+    parser.add_argument("--set", nargs="*", default=[], metavar="SKU=VALUE",
+                        help="hand-checked Frame Material for these SKUs")
     parser.add_argument("--out", default=str(ROOT / "reports" / "frame_material_unsourced_fix_20261213.json"))
     args = parser.parse_args()
 
@@ -343,10 +349,11 @@ def main() -> int:
     ebay = create_real_ebay_client("PRODUCTION")
     conn = sqlite3.connect(str(DB_PATH))
     required_cache: dict = {}
+    overrides = dict(item.split("=", 1) for item in args.set)
     targets = [(s, l) for s, l in load_targets(Path(args.scan)) if (not args.only or s in args.only) and s not in args.skip]
     results = []
     for sku, listing_id in targets:
-        rec = run_one(conn, ebay, sku, listing_id, args.apply, required_cache)
+        rec = run_one(conn, ebay, sku, listing_id, args.apply, required_cache, overrides.get(sku))
         print(f"{rec['result']:<14} {rec.get('action', ''):<7} {sku} {rec.get('before')} -> {rec.get('target')} "
               f"{rec.get('candidates') or ''} {rec.get('error') or ''}")
         results.append(rec)
