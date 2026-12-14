@@ -179,17 +179,120 @@ def find_soft_frame_material(
 
 # ── rule 3: structured Material attribute contradicts the spec table ─────────
 
-_MATERIAL_FILLER = frozenset(
-    {"high", "density", "quality", "premium", "grade", "with", "and", "the", "of", "main", "other", "material",
-     # part / finish words, not materials
-     "board", "painted", "cabinet", "handle", "sink", "frame", "top", "leg", "legs", "seat", "back", "base",
-     "body", "door", "drawer", "panel", "cover", "cushion", "filling", "fill", "shell", "tabletop"}
+# (pattern, canonical name), most specific first.  A matched span is consumed,
+# so "rubber wood veneer" is not read again as Rubberwood.  Supplier typos seen
+# in the 2026-12-13 scan are folded in (Particboard, Rubbrewood, lron, Veener).
+_MATERIAL_LEXICON: tuple[tuple[str, str], ...] = (
+    (r"rubber\s*wood\s*veneer", "Rubberwood Veneer"),
+    (r"acacia\s*veneer", "Acacia Veneer"),
+    (r"\bash\s*veneer", "Ash Veneer"),
+    (r"birch\s*veneer|veen[ea]r\s*birch", "Birch Veneer"),
+    (r"oak\s*veneer", "Oak Veneer"),
+    (r"walnut\s*veneer", "Walnut Veneer"),
+    (r"wood\s*veneer", "Wood Veneer"),
+    (r"particle\s*board|particleboard|particboard|partice\s*board|chipboard|\bpb\b", "Particle Board"),
+    (r"\bmdf\b", "MDF"),
+    (r"\bhdf\b", "HDF"),
+    (r"plywood", "Plywood"),
+    (r"engineered\s*wood", "Engineered Wood"),
+    (r"solid\s*rubber\s*wood", "Solid Rubberwood"),
+    (r"rubber\s*wood|rubberwood|rubbrewood", "Rubberwood"),
+    (r"solid\s*wood", "Solid Wood"),
+    (r"pine(?:\s*wood)?", "Pine"),
+    (r"poplar(?:\s*wood)?", "Poplar"),
+    (r"\bfir(?:\s*wood)?\b", "Fir"),
+    (r"acacia(?:\s*wood)?", "Acacia"),
+    (r"\boak\b", "Oak"),
+    (r"walnut", "Walnut"),
+    (r"\bbirch\b", "Birch"),
+    (r"\bash(?:\s*wood)?\b", "Ash Wood"),
+    (r"bamboo", "Bamboo"),
+    (r"melamine", "Melamine"),
+    (r"tempered\s*glass", "Tempered Glass"),
+    (r"ribbed\s*glass", "Ribbed Glass"),
+    (r"\bglass\b", "Glass"),
+    (r"(?:304\s*)?stainless\s*steel", "Stainless Steel"),
+    (r"galvanized\s*steel", "Galvanized Steel"),
+    (r"cold[\s-]*rolled\s*steel", "Cold Rolled Steel"),
+    (r"carbon\s*steel", "Carbon Steel"),
+    (r"\bsteel\b", "Steel"),
+    (r"\b[il]ron\b", "Iron"),
+    (r"alumin(?:i)?um", "Aluminum"),
+    (r"(?:sheet\s*)?\bmetal\b", "Metal"),
+    (r"ceramic", "Ceramic"),
+    (r"\bmarble\b", "Marble"),
+    (r"\bpe\s*rattan", "PE Rattan"),
+    (r"rattan|wicker", "Rattan"),
+    (r"polyethylene|\bpe\b|\bhdpe\b", "Polyethylene"),
+    (r"polypropylene|\bpp\b", "Polypropylene"),
+    (r"acrylic", "Acrylic"),
+    (r"plastic|\babs\b", "Plastic"),
+    (r"non[\s-]*woven\s*fabric", "Non-Woven Fabric"),
+    (r"boucle", "Boucle"),
+    (r"velvet", "Velvet"),
+    (r"chenille", "Chenille"),
+    (r"linen", "Linen"),
+    (r"polyester", "Polyester"),
+    (r"(?:faux|pu)\s*leather", "Faux Leather"),
+    (r"leather", "Leather"),
+    (r"fabric", "Fabric"),
+    (r"foam|sponge", "Foam"),
+    (r"\bwood\b", "Wood"),
 )
+_MATERIAL_LEXICON_RE = tuple((re.compile(p, re.IGNORECASE), name) for p, name in _MATERIAL_LEXICON)
+
+# A generic listed name is still true for these specific source materials.
+# Wood deliberately excludes MDF, particle board, plywood and veneers: listing
+# "Wood" for particle board is the misleading case this rule exists for.
+_MATERIAL_HYPERNYMS: dict[str, frozenset[str]] = {
+    "Metal": frozenset({"Steel", "Stainless Steel", "Galvanized Steel", "Cold Rolled Steel", "Carbon Steel",
+                        "Iron", "Aluminum"}),
+    "Steel": frozenset({"Stainless Steel", "Galvanized Steel", "Cold Rolled Steel", "Carbon Steel"}),
+    "Wood": frozenset({"Solid Wood", "Solid Rubberwood", "Rubberwood", "Pine", "Poplar", "Fir", "Acacia",
+                       "Oak", "Walnut", "Birch", "Ash Wood", "Bamboo"}),
+    "Solid Wood": frozenset({"Solid Rubberwood", "Rubberwood", "Pine", "Poplar", "Fir", "Acacia", "Oak",
+                             "Walnut", "Birch", "Ash Wood"}),
+    "Rubberwood": frozenset({"Solid Rubberwood"}),
+    "Glass": frozenset({"Tempered Glass", "Ribbed Glass"}),
+    "Rattan": frozenset({"PE Rattan"}),
+    "Fabric": frozenset({"Linen", "Polyester", "Velvet", "Chenille", "Boucle", "Non-Woven Fabric"}),
+    "Plastic": frozenset({"Polyethylene", "Polypropylene", "Acrylic"}),
+}
 
 
-def _material_tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z]+", (text or "").lower())
-    return {w for w in words if len(w) > 2 and w not in _MATERIAL_FILLER}
+def canonical_materials(text: str) -> list[str]:
+    """Known materials named in ``text``, in order of appearance, deduped."""
+    remaining = " " + (text or "") + " "
+    hits: list[tuple[int, str]] = []
+    for regex, name in _MATERIAL_LEXICON_RE:
+        for match in regex.finditer(remaining):
+            hits.append((match.start(), name))
+        remaining = regex.sub(lambda m: " " * len(m.group(0)), remaining)
+    out: list[str] = []
+    for _, name in sorted(hits):
+        if name not in out:
+            out.append(name)
+    specific_wood = _MATERIAL_HYPERNYMS["Wood"] - {"Wood"}
+    if "Wood" in out and any(m in specific_wood for m in out):
+        out.remove("Wood")
+    return out
+
+
+def material_is_covered(needed: str, listed: Iterable[str]) -> bool:
+    """True when a listed name states ``needed`` at any level: the same name,
+    a generic one ("Metal" for Steel) or a more specific one ("Rubberwood"
+    for Solid Wood)."""
+    return any(
+        item == needed
+        or needed in _MATERIAL_HYPERNYMS.get(item, ())
+        or item in _MATERIAL_HYPERNYMS.get(needed, ())
+        for item in listed
+    )
+
+
+def missing_materials(needed: Iterable[str], listed: Iterable[str]) -> list[str]:
+    listed = list(listed)
+    return [m for m in needed if not material_is_covered(m, listed)]
 
 
 def find_source_material_conflict(
@@ -199,16 +302,16 @@ def find_source_material_conflict(
     attributes: Mapping[str, Any] | None,
 ) -> ListingQualityIssue | None:
     table_material = spec_table.get("material") or spec_table.get("main material") or ""
-    table_tokens = _material_tokens(table_material)
-    if not table_tokens:
+    table_mats = canonical_materials(table_material)
+    if not table_mats:
         return None
     attrs = attributes or {}
     attr_material = str(attrs.get("Material") or attrs.get("Main Material") or "")
-    attr_tokens = _material_tokens(attr_material)
-    if not attr_tokens or table_tokens <= attr_tokens:
+    attr_mats = canonical_materials(attr_material)
+    if not attr_mats or not missing_materials(table_mats, attr_mats):
         return None  # no internal conflict in the source
     listed = " ".join(_aspect_values(aspects, "Material"))
-    missing = sorted(table_tokens - _material_tokens(listed))
+    missing = missing_materials(table_mats, canonical_materials(listed))
     if not listed or not missing:
         return None
     return ListingQualityIssue(

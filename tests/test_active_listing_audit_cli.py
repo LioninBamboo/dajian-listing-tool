@@ -3469,6 +3469,26 @@ class TestSuspectSourceDimensionsGuard:
         assert "Item Length" not in fixes
         assert "Item Weight" not in fixes
 
+    def test_box_dims_suppress_fix_without_title_claim(self):
+        """W834P514621 (2026-12-13): carton 15x15x43 in the assembled fields and
+        no inch figure in the title; live carries the diagram's 88 x 33 x 29."""
+        attrs = {
+            "Assembled Length (in.)": "15.0",
+            "Assembled Width (in.)": "15.0",
+            "Assembled Height (in.)": "43.0",
+        }
+        specs = {
+            "Package Length (in.)": "15.0",
+            "Package Width (in.)": "15.0",
+            "Package Height (in.)": "43.0",
+        }
+        aspects = {"Item Length": ["88.0 in"], "Item Width": ["33.0 in"], "Item Height": ["29.0 in"]}
+        issues, fixes = self._run_audit(attrs, specs, aspects, "Chenille Curved Sectional Sofa with 2 Pillows")
+        issue_types = {i["type"] for i in issues}
+        assert "suspect_source_dimensions" in issue_types
+        assert "wrong_dimension" not in issue_types
+        assert "Item Length" not in fixes
+
     def test_trustworthy_dims_still_fixed(self):
         attrs = {
             "Assembled Length (in.)": "71.0",

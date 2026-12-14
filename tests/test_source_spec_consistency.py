@@ -193,3 +193,52 @@ def test_source_bullet_extractor_drops_raw_attribute_rows():
         "<li>Two wooden side trays slide along the bed frame for bedside essentials.</li></ul>"
     )
     assert bullets == ["Two wooden side trays slide along the bed frame for bedside essentials."]
+
+
+# ── lexicon-based material rule (2026-12-13 rework) ──
+
+from src.utils.source_spec_consistency import canonical_materials  # noqa: E402
+
+
+def test_canonical_materials_folds_typos_and_part_labels():
+    assert canonical_materials("Cabinet: MDF+Solid Wood(Rubberwood+ Poplar)/ Handle (iron)/ Sink: Ceramic") == [
+        "MDF", "Solid Wood", "Rubberwood", "Poplar", "Iron", "Ceramic"
+    ]
+    assert canonical_materials("Particboard + Rattan") == ["Particle Board", "Rattan"]
+    assert canonical_materials("MDF + +Veener Birch") == ["MDF", "Birch Veneer"]
+
+
+def test_less_specific_but_true_material_is_not_flagged():
+    for listed, table in (("Wood", "Pine"), ("Metal", "Cold Rolled Steel"), ("MDF", "MDF board, painted finish")):
+        assert find_source_material_conflict(
+            {"Material": [listed]}, spec_table={"material": table}, attributes={"Material": listed}
+        ) is None
+
+
+def test_wood_does_not_cover_particle_board():
+    issue = find_source_material_conflict(
+        {"Material": ["Wood"]}, spec_table={"material": "Particboard + Rattan"}, attributes={"Material": "Wood+Rattan"}
+    )
+    assert issue is not None and "Particle Board" in issue.message
+
+
+def test_material_fix_proposal_drops_generics_and_misleading_wood():
+    from scripts.fix_material_conflict_20261213 import proposed_materials, rewrite_material_row
+
+    assert proposed_materials("Particboard + Rattan", "Wood", "Wood+Rattan") == ["Particle Board", "Rattan"]
+    assert proposed_materials(
+        "Cabinet: MDF Board+ Solid Wood/ Glass: Tempered Glass/ Hardware: Metal", "Solid Wood+MDF+Glass", "x"
+    ) == ["MDF", "Solid Wood", "Tempered Glass", "Metal"]
+    assert proposed_materials("Cabinet: MDF/ Hardware: Metal/ Feet: Solid Wood", "Partice Board+MDF+Pine Wood",
+                              "Partice Board+MDF+Pine Wood") == ["MDF", "Metal", "Particle Board", "Pine"]
+    desc = '<tr><td style="a">Material</td><td style="b">MDF</td></tr>'
+    out, changed = rewrite_material_row(desc, "MDF", "MDF, Particle Board")
+    assert changed and ">MDF, Particle Board</td>" in out
+
+
+def test_specific_listed_material_covers_generic_source_name():
+    assert find_source_material_conflict(
+        {"Material": ["MDF, Rubberwood, Poplar, Iron, Ceramic"]},
+        spec_table={"material": "Cabinet: MDF+Solid Wood(Rubberwood+ Poplar)/ Handle (iron)/ Sink: Ceramic"},
+        attributes={"Material": "Ceramic"},
+    ) is None

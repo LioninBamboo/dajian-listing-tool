@@ -463,3 +463,86 @@ def test_recheck_flags_wrong_but_sourced_bed_values_from_offer_description(reche
     assert issues["frame_material_soft"] == "CRITICAL"
     assert issues["source_material_conflict"] == "HIGH"
     assert issues["raw_attribute_row_in_bullets"] == "HIGH"
+
+
+PAGE_XML_FRAME_FOAM = f"""<?xml version="1.0" encoding="UTF-8"?>
+<GetItemResponse xmlns="{NS}">
+  <Ack>Success</Ack>
+  <Item>
+    <ItemID>366352780987</ItemID>
+    <Title>600D Oxford Bell Tent with Stove Jack</Title>
+    <Description>&lt;div&gt;Tent&lt;/div&gt;</Description>
+    <ItemSpecifics>
+      <NameValueList><Name>Frame Material</Name><Value>Foam</Value><Source>ItemSpecific</Source></NameValueList>
+    </ItemSpecifics>
+  </Item>
+</GetItemResponse>"""
+
+
+class FakePageTrading:
+    def __init__(self, xml=None, fail=False):
+        self.xml, self.fail, self.calls = xml, fail, []
+
+    def call(self, name, body):
+        self.calls.append((name, body))
+        if self.fail:
+            raise RuntimeError("Trading down")
+        return self.xml
+
+
+def test_recheck_reads_buyer_page_over_inventory(recheck, db_conn):
+    """2026-12-13: inventory had no Frame Material while the page still showed
+    Foam (eBay maps inventory Material onto it). The recheck must see the page."""
+    ebay = FakeEbayClient(product={"title": "600D Oxford Bell Tent", "description": "<div>Tent</div>", "aspects": {}})
+    trading = FakePageTrading(PAGE_XML_FRAME_FOAM)
+    live = recheck._fetch_live_content(ebay, "W3636P456662", "366352780987", trading=trading)
+    assert live["source"] == "page" and live["aspects"]["Frame Material"] == ["Foam"]
+    assert "<IncludeItemSpecifics>true</IncludeItemSpecifics>" in trading.calls[0][1]
+    issues = recheck.check_sku_against_fresh_source(db_conn, ebay, "W3636P456662", trading=trading)
+    assert any(i["type"].startswith("frame_material_soft") for i in issues)
+
+
+def test_recheck_falls_back_to_inventory_when_page_fails(recheck, db_conn):
+    ebay = FakeEbayClient(product={"title": "600D Oxford Bell Tent", "description": "<div>Tent</div>", "aspects": {}})
+    live = recheck._fetch_live_content(ebay, "W3636P456662", "366352780987", trading=FakePageTrading(fail=True))
+    assert live["source"] == "inventory" and live["title"] == "600D Oxford Bell Tent"
+
+
+def _insert_sofa(conn, sku, title):
+    conn.execute(
+        "INSERT INTO collected_products (sku, title, description, attributes, specs, videos, listing_id, logs, status, optimization) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            sku,
+            title,
+            "<div>Cloud couch.</div>",
+            json.dumps({"Assembled Length (in.)": "39.60", "Assembled Width (in.)": "15.10",
+                        "Assembled Height (in.)": "14.50", "Product Weight (lbs.)": "64.0"}),
+            json.dumps({"Package Length (in.)": "39.6", "Package Width (in.)": "15.1", "Package Height (in.)": "14.5"}),
+            "[]", "366682630999", "[]", "PUBLISHED", "{}",
+        ),
+    )
+    conn.commit()
+
+
+def test_recheck_skips_dims_when_source_assembled_is_the_carton(recheck, db_conn):
+    """W5571P440913 (2026-12-13): a source refresh filled carton dims into the
+    assembled fields of a 71" sofa. The live 71 x 36 x 16 is right."""
+    _insert_sofa(db_conn, "W5571TEST", '71" Corduroy Deep Seat Sofa, No Assembly')
+    ebay = FakeEbayClient(product={"title": '71" Corduroy Deep Seat Sofa', "description": "<div>Sofa</div>",
+                                   "aspects": {"Item Length": ["71.0 in"], "Item Width": ["36.0 in"],
+                                               "Item Height": ["16.0 in"], "Item Weight": ["64 lbs"]}})
+    issues = recheck.check_sku_against_fresh_source(db_conn, ebay, "W5571TEST")
+    assert not any(i["type"] == "measurement_drift" for i in issues)
+    assert any(i["type"] == "suspect_source_dimensions" and i["severity"] == "HIGH" for i in issues)
+
+
+def test_recheck_box_dims_guard_without_title_claim(recheck, db_conn):
+    """W834P514621 (2026-12-13): carton 15x15x43 in the assembled fields, no
+    inch figure in the title; the supplier diagram says 88 x 33 x 29."""
+    _insert_sofa(db_conn, "W5571CTRL", "Corduroy Deep Seat Sofa, No Assembly")
+    ebay = FakeEbayClient(product={"title": "Corduroy Deep Seat Sofa", "description": "<div>Sofa</div>",
+                                   "aspects": {"Item Length": ["88.0 in"]}})
+    issues = recheck.check_sku_against_fresh_source(db_conn, ebay, "W5571CTRL")
+    assert not any(i["type"] == "measurement_drift" for i in issues)
+    assert any(i["type"] == "suspect_source_dimensions" for i in issues)

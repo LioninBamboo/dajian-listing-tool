@@ -5,10 +5,11 @@ Material, source Material conflict, raw attribute rows in bullets) over
 PUBLISHED / READY / PENDING rows of ebay_collection.db.  The DB is opened
 read-only.
 
-With ``--live`` every PUBLISHED hit is re-checked against the live listing
-(inventory aspects + offer listingDescription, Trading GetItem fallback) so
-the report tells DB-only drift from buyer-visible defects.  Nothing is
-written to eBay or to the DB.
+With ``--live`` every PUBLISHED row — not only the DB hits — is checked
+against the buyer-facing listing page (Trading GetItem; inventory record as
+fallback, marked in ``live_source``).  The page is the truth: it can differ
+from both the DB and the inventory record.  Each row says whether the issue
+is ``in_db`` and/or ``on_page``.  Nothing is written to eBay or to the DB.
 
 Usage:
     python scripts/scan_source_spec_consistency.py [--live] [--out reports/source_spec_scan_20261213]
@@ -71,7 +72,7 @@ def main() -> int:
         STATUSES,
     ).fetchall()
 
-    ebay = recheck = None
+    ebay = recheck = trading = None
     if args.live:
         from dotenv import load_dotenv
 
@@ -80,36 +81,44 @@ def main() -> int:
 
         ebay = create_real_ebay_client("PRODUCTION")
         recheck = _load_recheck_module()
+        trading = recheck._make_trading_client()
 
     records = []
     scanned = Counter()
+    live_sources = Counter()
     for sku, status, listing_id, title, description, attributes_json, optimization_json in rows:
         scanned[status] += 1
         attributes = _json(attributes_json)
         opt = _json(optimization_json)
-        db_issues = _issues(opt, title, description, attributes)
-        if not db_issues:
-            continue
-        live_codes = None
+        db_issues = {i.code: i for i in _issues(opt, title, description, attributes)}
+        page_issues: dict = {}
+        live_source = ""
         if args.live and status == "PUBLISHED":
-            live = recheck._fetch_live_content(ebay, sku, listing_id)
-            live_codes = (
-                "LIVE_FETCH_FAILED"
-                if live is None
-                else ";".join(i.code for i in _issues(live, title, description, attributes))
-            )
-        for issue in db_issues:
+            live = recheck._fetch_live_content(ebay, sku, listing_id, trading=trading)
+            if live is None:
+                live_source = "FETCH_FAILED"
+            else:
+                live_source = live.get("source") or ""
+                page_issues = {i.code: i for i in _issues(live, title, description, attributes)}
+            live_sources[live_source] += 1
+        for code in sorted(set(db_issues) | set(page_issues)):
+            issue = page_issues.get(code) or db_issues[code]
             records.append(
                 {
                     "sku": sku,
                     "status": status,
                     "listing_id": listing_id or "",
-                    "code": issue.code,
+                    "code": code,
                     "severity": issue.severity,
                     "message": issue.message,
-                    "live_codes": "" if live_codes is None else live_codes,
+                    "in_db": code in db_issues,
+                    "on_page": code in page_issues if live_source else "",
+                    "live_source": live_source,
                 }
             )
+        if live_source == "FETCH_FAILED" and not db_issues:
+            records.append({"sku": sku, "status": status, "listing_id": listing_id or "", "code": "LIVE_FETCH_FAILED",
+                            "severity": "", "message": "", "in_db": False, "on_page": "", "live_source": live_source})
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -119,19 +128,21 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(records)
 
-    by_code = Counter((r["code"], r["status"]) for r in records)
-    skus = {r["sku"] for r in records}
-    live_confirmed = Counter(
-        r["code"] for r in records if r["status"] == "PUBLISHED" and r["code"] in r["live_codes"].split(";")
-    )
+    by_code = Counter((r["code"], r["status"]) for r in records if r["code"] != "LIVE_FETCH_FAILED")
+    skus = {r["sku"] for r in records if r["code"] != "LIVE_FETCH_FAILED"}
     summary = {
         "scanned": dict(scanned),
         "skus_with_issues": len(skus),
         "issues_by_code_status": {f"{c}|{s}": n for (c, s), n in sorted(by_code.items())},
-        "live_confirmed_published": dict(live_confirmed) if args.live else None,
-        "live_fetch_failed": sum(1 for r in records if r["live_codes"] == "LIVE_FETCH_FAILED") if args.live else None,
         "csv": str(csv_path),
     }
+    if args.live:
+        summary["published_on_page"] = dict(Counter(r["code"] for r in records if r["on_page"] is True))
+        summary["published_db_only"] = dict(Counter(
+            r["code"] for r in records if r["status"] == "PUBLISHED" and r["in_db"] and r["on_page"] is False))
+        summary["published_page_only"] = dict(Counter(
+            r["code"] for r in records if r["on_page"] is True and not r["in_db"]))
+        summary["live_source"] = dict(live_sources)
     out.with_suffix(".json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0

@@ -66,6 +66,35 @@ _MEASUREMENT_CHECKS = (
 )
 
 
+def _source_dims_are_box_dims(attributes: dict, specs: dict, titles: str) -> str:
+    """Detail string when the source "assembled" L/W/H are really the carton.
+
+    Same guard as audit_fix_active_listings' suspect_source_dimensions: the
+    assembled axes equal the package axes and the title claims a size well
+    beyond them.  A source refresh on 2026-12-03 turned W5571P440910/912/913
+    (71" sofas) into 39.6 x 15.1 x 14.5 this way; the live 71 x 36 x 16 was
+    right and the drift alarm was false.
+    """
+    assembled = [_first_float(attributes.get(f"Assembled {axis} (in.)")) for axis in ("Length", "Width", "Height")]
+    package = [_first_float((specs or {}).get(f"Package {axis} (in.)")) for axis in ("Length", "Width", "Height")]
+    if any(v is None for v in assembled + package):
+        return ""
+    if any(abs(a - b) > 0.15 for a, b in zip(assembled, package)):
+        return ""
+    # Equal on all three axes is the carton, with or without a bigger title
+    # claim (2026-12-13: 8 furniture listings had no inch figure in the title).
+    title_inches = [float(m) for m in re.findall(r'(\d{2,3}(?:\.\d+)?)\s*(?:"|inch|in\b)', titles.lower())]
+    claim = (
+        f"but title claims {max(title_inches):g}\" "
+        if title_inches and max(title_inches) > max(assembled) + 5
+        else ""
+    )
+    return (
+        f"Source assembled dims {assembled} equal package dims {claim}"
+        "— supplier likely filled box dims; L/W/H drift check skipped"
+    )
+
+
 def parse_orders_xml(xml_text: str) -> tuple[list[dict], bool]:
     """Parse a GetOrders response into [{order_id, sku, item_id, created}] rows.
 
@@ -171,9 +200,59 @@ def _first_float(text: str):
     return float(match.group(1)) if match else None
 
 
-def _fetch_live_content(ebay_client, sku: str, listing_id: str) -> dict | None:
-    """Live title/description/aspects, with a Trading GetItem fallback for
+def _parse_page_item(xml_text: str) -> dict | None:
+    """Title / description / item specifics of a GetItem response (the buyer page)."""
+    root = ET.fromstring(xml_text)
+    item = root.find(f"{_EBAY_NS}Item")
+    if item is None:
+        return None
+    aspects: dict[str, list[str]] = {}
+    specifics = item.find(f"{_EBAY_NS}ItemSpecifics")
+    for nvl in (specifics.findall(f"{_EBAY_NS}NameValueList") if specifics is not None else []):
+        name = (nvl.findtext(f"{_EBAY_NS}Name") or "").strip()
+        values = [v.text.strip() for v in nvl.findall(f"{_EBAY_NS}Value") if v.text]
+        if name and values:
+            aspects[name] = values
+    return {
+        "title": (item.findtext(f"{_EBAY_NS}Title") or "").strip(),
+        "description": item.findtext(f"{_EBAY_NS}Description") or "",
+        "aspects": aspects,
+    }
+
+
+def _get_item_xml(trading, listing_id: str) -> str:
+    # ItemSpecifics only come back with IncludeItemSpecifics; get_item() omits it.
+    if hasattr(trading, "call"):
+        return trading.call(
+            "GetItem",
+            f"<ItemID>{listing_id}</ItemID><DetailLevel>ReturnAll</DetailLevel>"
+            "<IncludeItemSpecifics>true</IncludeItemSpecifics>",
+        )
+    return trading.get_item(listing_id)
+
+
+def _fetch_page_content(trading, listing_id: str) -> dict | None:
+    if trading is None or not listing_id:
+        return None
+    try:
+        page = _parse_page_item(_get_item_xml(trading, listing_id))
+    except Exception:
+        return None
+    if not page or not page["title"]:
+        return None
+    return {**page, "source": "page"}
+
+
+def _fetch_live_content(ebay_client, sku: str, listing_id: str, *, trading=None) -> dict | None:
+    """What the buyer sees: the listing page (Trading GetItem) when a Trading
+    client is given.  The page can differ from the inventory record — e.g. on
+    leaves without a "Material" aspect eBay shows inventory Material as Frame
+    Material (2026-12-13) — so inventory is only the fallback.  Without a
+    Trading client: inventory first, then a GetItem fallback for
     Inventory-blind (Trading-created) listings."""
+    page = _fetch_page_content(trading, listing_id)
+    if page is not None:
+        return page
     try:
         inventory = ebay_client.get_inventory_item(sku) or {}
     except Exception:
@@ -195,30 +274,16 @@ def _fetch_live_content(ebay_client, sku: str, listing_id: str) -> dict | None:
             "title": product.get("title") or "",
             "description": description,
             "aspects": product.get("aspects") or {},
+            "source": "inventory",
         }
 
     if not listing_id:
         return None
     try:
-        trading = _make_trading_client()
-        xml_text = trading.get_item(listing_id)
-        root = ET.fromstring(xml_text)
-        item = root.find(f"{_EBAY_NS}Item")
-        if item is None:
-            return None
-        aspects: dict[str, list[str]] = {}
-        for nvl in item.iter(f"{_EBAY_NS}NameValueList"):
-            name = (nvl.findtext(f"{_EBAY_NS}Name") or "").strip()
-            values = [v.text.strip() for v in nvl.findall(f"{_EBAY_NS}Value") if v.text]
-            if name and values:
-                aspects[name] = values
-        return {
-            "title": (item.findtext(f"{_EBAY_NS}Title") or "").strip(),
-            "description": item.findtext(f"{_EBAY_NS}Description") or "",
-            "aspects": aspects,
-        }
+        page = _parse_page_item(_get_item_xml(trading or _make_trading_client(), listing_id))
     except Exception:
         return None
+    return {**page, "source": "page"} if page else None
 
 
 def _compat_vehicle_key(entry: dict) -> tuple[str, str, str]:
@@ -313,8 +378,11 @@ def _branded_email_subject(prefix: str) -> str:
     return f"[{brand}] {prefix}"
 
 
-def check_sku_against_fresh_source(conn, ebay_client, sku: str) -> list[dict]:
-    """Diff the live listing against the (already refreshed) source snapshot."""
+def check_sku_against_fresh_source(conn, ebay_client, sku: str, *, trading=None) -> list[dict]:
+    """Diff the live listing against the (already refreshed) source snapshot.
+
+    Pass ``trading`` to check the buyer-facing page rather than the inventory
+    record (see ``_fetch_live_content``)."""
     row = conn.execute(
         "SELECT title, description, attributes, specs, listing_id, optimization "
         "FROM collected_products WHERE sku = ?",
@@ -326,7 +394,7 @@ def check_sku_against_fresh_source(conn, ebay_client, sku: str) -> list[dict]:
     attributes = json.loads(attributes_json or "{}")
     specs = json.loads(specs_json or "{}")
 
-    live = _fetch_live_content(ebay_client, sku, listing_id)
+    live = _fetch_live_content(ebay_client, sku, listing_id, trading=trading)
     if live is None:
         return [{"type": "live_fetch_failed", "severity": "HIGH", "detail": "cannot read live listing content"}]
 
@@ -370,7 +438,12 @@ def check_sku_against_fresh_source(conn, ebay_client, sku: str) -> list[dict]:
 
     qc_profile = resolve_qc_profile()
     if qc_profile == "furniture":
+        box_dims_detail = _source_dims_are_box_dims(attributes, specs, f"{source_title or ''} {live['title']}")
+        if box_dims_detail:
+            issues.append({"type": "suspect_source_dimensions", "severity": "HIGH", "detail": box_dims_detail})
         for aspect_key, attr_key, tolerance in _MEASUREMENT_CHECKS:
+            if box_dims_detail and aspect_key != "Item Weight":
+                continue
             live_value = _first_float(_aspect_first(live["aspects"], aspect_key))
             source_value = _first_float(attributes.get(attr_key))
             if live_value is not None and source_value is not None and abs(live_value - source_value) > tolerance:
@@ -488,6 +561,14 @@ def main() -> int:
         targets = [o for o in orders if not already_checked(conn, o["order_id"], o["sku"])]
         print(f"New (unchecked) line items: {len(targets)}")
 
+    # The recheck compares what the buyer sees: the listing page, not the
+    # inventory record.  Inventory stays the fallback if Trading is down.
+    try:
+        page_trading = _make_trading_client()
+    except Exception as exc:
+        print(f"[WARN] Trading client unavailable ({exc}); checking inventory records instead of buyer pages")
+        page_trading = None
+
     alerts: list[dict] = []
     for target in targets:
         sku = target["sku"]
@@ -496,7 +577,7 @@ def main() -> int:
         if dajian is not None and not args.dry_run:
             refresh_skus(conn, dajian, [sku], apply=True, context=f"order_recheck:{order_id}")
 
-        issues = check_sku_against_fresh_source(conn, ebay, sku)
+        issues = check_sku_against_fresh_source(conn, ebay, sku, trading=page_trading)
         critical = [i for i in issues if i["severity"] == "CRITICAL"]
         status = "CRITICAL" if critical else ("issues" if issues else "clean")
         print(f"  {order_id} / {sku}: {status}" + (f" — {len(issues)} issue(s)" if issues else ""))

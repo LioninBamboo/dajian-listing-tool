@@ -1184,14 +1184,23 @@ def audit_single_product(
             float(m)
             for m in re.findall(r'(\d{2,3}(?:\.\d+)?)\s*(?:"|inch|in\b)', f"{title} {opt_title}".lower())
         ]
-        if axes_match_package and title_inches and max(title_inches) > max(assembled_axes) + 5:
+        # Assembled == package on all three axes is the supplier copying the
+        # carton, with or without a bigger title claim: 2026-12-13 found 8
+        # furniture listings (chairs at 11" tall, a 15x15x43 sectional whose
+        # diagram says 88x33x29) with no inch figure in the title at all.
+        if axes_match_package:
             source_dims_trustworthy = False
+            claim = (
+                f"but title claims {max(title_inches):g}\" "
+                if title_inches and max(title_inches) > max(assembled_axes) + 5
+                else ""
+            )
             issues.append({
                 "type": "suspect_source_dimensions",
                 "severity": "HIGH",
                 "detail": (
-                    f"Source assembled dims {assembled_axes} equal package dims but title claims "
-                    f"{max(title_inches):g}\" — supplier likely filled box dims; dimension auto-fix suppressed"
+                    f"Source assembled dims {assembled_axes} equal package dims {claim}"
+                    "— supplier likely filled box dims; dimension auto-fix suppressed"
                 ),
             })
 
