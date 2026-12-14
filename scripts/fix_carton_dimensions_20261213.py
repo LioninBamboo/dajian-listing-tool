@@ -111,6 +111,33 @@ TARGETS = {
     },
 }
 
+# 2026-12-14: the daily source-parameter write-back (2026-12-13 21:19) rebuilt
+# these descriptions from source and printed the carton again; the aspects
+# stayed correct.  Only the Overall Dimensions row needs re-fixing.  Run with
+# --retry.  The job itself was fixed in f2517dd so it will not recur.
+RETRY_20261214: dict[str, dict] = {
+    "W834P514621": {
+        "aspects": _dims("88.0", "33.0", "29.0"),
+        "text": [("15.0 × 15.0 × 43.0 inches", "88.0 × 33.0 × 29.0 inches")],
+        "gone": ["15.0 × 15.0", "43.0"],
+    },
+    "W1143P533624": {
+        "aspects": _dims("27.2", "22.4", "39.6"),
+        "text": [("23.6 × 23.2 × 11.0 inches", "27.2 × 22.4 × 39.6 inches")],
+        "gone": ["23.6 × 23.2", "11.0 inches"],
+    },
+    "W3819P552816": {
+        "aspects": _dims("68.9", "35.4", "23.6"),
+        "text": [("38.6 × 14.6 × 14.6 inches", "68.9 × 35.4 × 23.6 inches")],
+        "gone": ["38.6 × 14.6", "14.6 × 14.6"],
+    },
+    "W3819P552817": {
+        "aspects": _dims("68.9", "35.4", "23.6"),
+        "text": [("38.6 × 14.6 × 14.6 inches", "68.9 × 35.4 × 23.6 inches")],
+        "gone": ["38.6 × 14.6", "14.6 × 14.6"],
+    },
+}
+
 
 def rewrite_text(text: str, pairs) -> tuple[str, list[str]]:
     """Apply replacements; report the old strings that were not found."""
@@ -278,7 +305,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--only", nargs="*")
+    parser.add_argument("--retry", action="store_true", help="2026-12-14 targets (RETRY_20261214)")
     args = parser.parse_args()
+    if args.retry:
+        TARGETS.clear()
+        TARGETS.update(RETRY_20261214)
 
     load_dotenv(ROOT / ".env", override=True)
     from src.clients.real_ebay_client import create_real_ebay_client
@@ -297,7 +328,9 @@ def main() -> int:
         results.append(rec)
         print(json.dumps(rec, ensure_ascii=False))
     conn.close()
-    out = ROOT / "reports" / f"carton_dimensions_fix_20261213{'_apply' if args.apply else ''}.json"
+    out = ROOT / "reports" / (
+        f"carton_dimensions_fix_{'20261214_retry' if args.retry else '20261213'}{'_apply' if args.apply else ''}.json"
+    )
     out.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     return 1 if any(r["result"] not in ("DONE", "DRY_OK") for r in results) else 0
 

@@ -96,7 +96,7 @@ def rewrite_material_row(description: str, old_listed: str, new_value: str) -> t
     return _MATERIAL_ROW_RE.sub(_sub, description or ""), changed
 
 
-def run_one(conn, ebay, sku: str, listing_id: str, apply: bool) -> dict:
+def run_one(conn, ebay, sku: str, listing_id: str, apply: bool, override: str | None = None) -> dict:
     from scripts.backfill_vanity_qc_fixes import sanitize_inventory_payload
     from src.services.live_listing_writes import (
         _fetch_live_listing_context,
@@ -131,6 +131,8 @@ def run_one(conn, ebay, sku: str, listing_id: str, apply: bool) -> dict:
         return {**rec, "result": "NOOP", "before": aspects.get("Material")}
     old_listed = _first_text(aspects.get("Material"))
     new_value = ", ".join(proposed_materials(table_material, old_listed, attr_material))
+    if override:  # hand-checked value, e.g. the exact pre-regression value (2026-12-14)
+        new_value = override
     rec.update(before=aspects.get("Material"), target=new_value, source=table_material)
     if not new_value or len(new_value) > MAX_ASPECT_LEN:
         return {**rec, "result": "BLOCKED", "problems": [f"value length {len(new_value)}"]}
@@ -225,6 +227,7 @@ def main() -> int:
     parser.add_argument("--scan", default=str(DEFAULT_SCAN))
     parser.add_argument("--only", nargs="*")
     parser.add_argument("--skip", nargs="*", default=[])
+    parser.add_argument("--set", nargs="*", default=[], metavar="SKU=VALUE", help="hand-checked Material")
     parser.add_argument("--out", default=str(ROOT / "reports" / "material_conflict_fix_20261213.json"))
     args = parser.parse_args()
 
@@ -241,8 +244,9 @@ def main() -> int:
     conn = sqlite3.connect(str(DB_PATH))
     targets = [(s, l) for s, l in load_targets(Path(args.scan)) if (not args.only or s in args.only) and s not in args.skip]
     results = []
+    overrides = dict(item.split("=", 1) for item in args.set)
     for sku, listing_id in targets:
-        rec = run_one(conn, ebay, sku, listing_id, args.apply)
+        rec = run_one(conn, ebay, sku, listing_id, args.apply, overrides.get(sku))
         print(f"{rec['result']:<16} {sku} {rec.get('before')} -> {rec.get('target')!r} "
               f"row={rec.get('material_row_rewritten')} {rec.get('problems') or rec.get('error') or ''}")
         results.append(rec)

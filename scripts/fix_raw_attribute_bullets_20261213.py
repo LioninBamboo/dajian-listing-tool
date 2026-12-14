@@ -47,13 +47,32 @@ def _plain(fragment: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(_TAG_RE.sub(" ", fragment or ""))).strip()
 
 
+# --supplier-dump (2026-12-14): also drop bullets carrying the GIGA spec dump,
+# i.e. Chinese labels ("产品规格 基础信息 Item Code: ...") or runs of
+# "Assembled Length (in.): 34.65 Assembled Width (in.): ..." in one bullet.
+# The 2026-12-13 21:19 source-parameter write-back shipped these on 6 chairs.
+SUPPLIER_DUMP = False
+_CJK_RE = re.compile(r"[\u3400-\u9fff]")
+_RAW_RUN_RE = re.compile(r"\((?:in|inch|inches|lbs?|cm|mm|kg|ft|g|oz)\.?\)\s*:\s*[\d.,]+", re.IGNORECASE)
+
+
+def _is_bad_bullet(text: str) -> bool:
+    if RAW_ATTRIBUTE_ROW_RE.match(text):
+        return True
+    return SUPPLIER_DUMP and bool(_CJK_RE.search(text) or _RAW_RUN_RE.search(text))
+
+
+def _bad_bullets(description: str) -> list[str]:
+    return [t for t in (_plain(m.group(1)) for m in _LI_RE.finditer(description or "")) if _is_bad_bullet(t)]
+
+
 def strip_raw_attribute_bullets(description: str) -> tuple[str, list[str]]:
     """Return (new description, removed bullet texts)."""
     removed: list[str] = []
 
     def _drop(match: re.Match[str]) -> str:
         text = _plain(match.group(1))
-        if RAW_ATTRIBUTE_ROW_RE.match(text):
+        if _is_bad_bullet(text):
             removed.append(text)
             return ""
         return match.group(0)
@@ -83,7 +102,7 @@ def plan(descriptions: dict[str, str]) -> dict:
             removed += gone
             if empty_bullet_lists(out) > empty_bullet_lists(text):
                 problems.append(f"{field}: a bullet list would become empty")
-            if find_raw_attribute_bullets(out):
+            if find_raw_attribute_bullets(out) or _bad_bullets(out):
                 problems.append(f"{field}: raw rows remain after strip")
     return {"new": new, "removed": removed, "problems": problems}
 
@@ -148,7 +167,7 @@ def run_one(conn, ebay, sku: str, listing_id: str, apply: bool) -> dict:
             str(((inv2 or {}).get("product") or {}).get("description") or ""),
             str((off2 or {}).get("listingDescription") or ""),
         ]
-        left = [row for t in live_texts for row in find_raw_attribute_bullets(t)]
+        left = [row for t in live_texts for row in find_raw_attribute_bullets(t) + _bad_bullets(t)]
         if left:
             raise RuntimeError(f"read back still has raw rows: {left[:3]}")
         if "offer" in p["new"] and not live_texts[1]:
@@ -206,6 +225,9 @@ def main() -> int:
     parser.add_argument("--scan", default=str(DEFAULT_SCAN))
     parser.add_argument("--only", nargs="*", help="limit to these SKUs")
     parser.add_argument("--skip", nargs="*", default=[], help="skip these SKUs")
+    parser.add_argument("--supplier-dump", action="store_true", help="also drop CJK / raw-run spec-dump bullets")
+    parser.add_argument("--targets", nargs="*", default=[], metavar="SKU=LISTING_ID",
+                        help="explicit targets instead of the scan CSV")
     parser.add_argument("--out", default=str(ROOT / "reports" / "raw_attribute_bullets_fix_20261213.json"))
     args = parser.parse_args()
 
@@ -220,7 +242,10 @@ def main() -> int:
 
     ebay = create_real_ebay_client("PRODUCTION")
     conn = sqlite3.connect(str(DB_PATH))
-    targets = [(s, l) for s, l in load_targets(Path(args.scan)) if (not args.only or s in args.only) and s not in args.skip]
+    global SUPPLIER_DUMP
+    SUPPLIER_DUMP = args.supplier_dump
+    base = [tuple(t.split("=", 1)) for t in args.targets] if args.targets else load_targets(Path(args.scan))
+    targets = [(s, l) for s, l in base if (not args.only or s in args.only) and s not in args.skip]
     results = []
     for sku, listing_id in targets:
         rec = run_one(conn, ebay, sku, listing_id, args.apply)
