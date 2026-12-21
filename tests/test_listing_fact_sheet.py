@@ -1065,3 +1065,22 @@ def test_compare_fact_sheets_catches_depth_faucet_cutout_and_assembly_contradict
     feat_only = compare_fact_sheets(source, live)
     assert any(v["claim_type"] == "faucet_cutout_contradiction" for v in feat_only)
 
+
+def test_pvc_matches_polyvinyl_chloride_synonym():
+    source = {
+        "materials": ["pvc"],
+        "features": [],
+        "counts": {},
+        "capacity": None,
+        "certifications": [],
+        "dimensions": {"length": None, "width": None, "height": None, "depth": None, "weight": None},
+    }
+    live = dict(source, materials=["polyvinyl chloride"])
+    violations = compare_fact_sheets(
+        source,
+        live,
+        live_text="Heavy-duty polyvinyl chloride discharge hose",
+        source_text="Heavy-duty PVC discharge hose",
+    )
+    assert [v for v in violations if v["claim_type"] == "semantic_material"] == []
+

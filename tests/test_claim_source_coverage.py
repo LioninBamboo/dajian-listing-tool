@@ -761,3 +761,10 @@ def test_review_probes_also_flag_in_factsheet():
     ]
     for claim, source in probes:
         assert _feature_violations(claim, source), (claim, source)
+
+
+def test_heat_insulation_matches_heat_and_cold_insulation():
+    assert source_supports_claim_phrase(
+        "heat insulation",
+        "Aluminum foil lining for great heat and cold insulation. Keeps food warm.",
+    ) is True

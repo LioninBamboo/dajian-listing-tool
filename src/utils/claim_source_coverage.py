@@ -114,8 +114,20 @@ CLAIM_PARAPHRASE_SYNONYMS: tuple[frozenset[str], ...] = (
         "lockable",
         "with lock",
         "with a lock",
+        "w/lock",
+        "w/ lock",
+        "lock & key",
+        "lock and key",
         "combination lock",
         "locking",
+    }),
+    # 2026-12-19: GrovePop W2932P571964 "great heat and cold insulation" was
+    # flagged for "heat insulation" because "and cold" exceeded the token window.
+    frozenset({
+        "heat insulation",
+        "heat and cold insulation",
+        "cold and heat insulation",
+        "thermal insulation",
     }),
 )
 

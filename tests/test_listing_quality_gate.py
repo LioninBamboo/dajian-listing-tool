@@ -2842,3 +2842,26 @@ def test_raised_garden_bed_and_end_of_bed_bench_room_profiles():
         source_title="63'' W Upholstered Faux Leather Accent End of Bed Bench Ottoman",
     )
     assert end_of_bed.room is None
+
+
+def test_no_collapse_after_long_use_is_not_foldable():
+    from src.utils.listing_quality_gate import source_supports_foldable
+
+    assert (
+        source_supports_foldable(
+            source_title="Ottoman Chenille -Green",
+            source_description="High density sponge gives good resilience and no collapse after long use.",
+            attributes={},
+            specs={},
+        )
+        is False
+    )
+    assert (
+        source_supports_foldable(
+            source_title="Folding Storage Ottoman",
+            source_description="Folds flat for storage.",
+            attributes={},
+            specs={},
+        )
+        is True
+    )
