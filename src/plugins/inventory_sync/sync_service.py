@@ -32,6 +32,7 @@ from src.utils.inventory_restock_hold import (
     is_restock_held,
     should_block_positive_quantity,
 )
+from src.utils.price_experiment import is_price_experiment_pinned
 from src.services.live_listing_coverage import (
     CoverageReport,
     LiveListing,
@@ -1865,6 +1866,17 @@ class InventorySyncService:
                 f"Δ=${abs(new_base - baseline):.2f})"
             )
             self._incr_price_counter("small_cost_change_skipped")
+
+        if (
+            decision.write
+            and decision.reason == "below_floor"
+            and is_price_experiment_pinned(sku)
+        ):
+            # Deliberately below the floor for a price experiment; a material
+            # cost change still reprices (that branch has its own reason).
+            self.logger.info(f"  {sku}: price-experiment pin, below-floor raise skipped")
+            self._incr_price_counter("experiment_floor_skipped")
+            return None
 
         if not decision.write:
             if not dry_run:
