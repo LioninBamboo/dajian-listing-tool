@@ -1084,3 +1084,21 @@ def test_pvc_matches_polyvinyl_chloride_synonym():
     )
     assert [v for v in violations if v["claim_type"] == "semantic_material"] == []
 
+
+def test_rubber_wood_matches_rubberwood_synonym():
+    source = {
+        "materials": ["ceramic", "mdf", "poplar", "rubber wood", "solid wood"],
+        "features": [],
+        "counts": {},
+        "capacity": None,
+        "certifications": [],
+        "dimensions": {"length": None, "width": None, "height": None, "depth": None, "weight": None},
+    }
+    live = dict(source, materials=["rubberwood", "mdf", "ceramic"])
+    violations = compare_fact_sheets(
+        source,
+        live,
+        live_text="Solid rubberwood and MDF vanity cabinet with ceramic sink",
+        source_text="Cabinet: MDF+Solid Wood(Poplar+ Rubber Wood)",
+    )
+    assert [v for v in violations if v["claim_type"] == "semantic_material"] == []

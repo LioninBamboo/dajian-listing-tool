@@ -597,18 +597,20 @@ def _check_wood_species_claims(
     source_text_lower = source_constraints.get("source_text", "").lower()
     
     for species, patterns in WOOD_SPECIES_PATTERNS.items():
-        for pattern in patterns:
-            if re.search(pattern, generated_text):
-                if not re.search(pattern, source_text_lower):
-                    violations.append(ClaimViolation(
-                        claim_type="unsupported_wood_species",
-                        claim_text=species,
-                        location="generated content",
-                        source_evidence="NOT_FOUND",
-                        severity="CRITICAL",
-                        auto_fixable=True,
-                    ))
-                    break # Break patterns loop to avoid duplicate violations for the same species
+        # Any spelling grounds any other: source "Rubber Wood" supports
+        # generated "Rubberwood" (2026-12-20: 11 N710 vanities flagged).
+        if not any(re.search(pattern, generated_text) for pattern in patterns):
+            continue
+        if any(re.search(pattern, source_text_lower) for pattern in patterns):
+            continue
+        violations.append(ClaimViolation(
+            claim_type="unsupported_wood_species",
+            claim_text=species,
+            location="generated content",
+            source_evidence="NOT_FOUND",
+            severity="CRITICAL",
+            auto_fixable=True,
+        ))
     return violations
 
 
