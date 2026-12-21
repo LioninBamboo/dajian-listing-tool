@@ -3728,6 +3728,57 @@ def find_soft3_content_issues(title: str, description: str, aspects: Mapping[str
     return out
 
 
+def _is_assembly_package_conflict(decision: Mapping[str, Any], current_assembly: str) -> bool:
+    return (
+        decision.get("status") == "review"
+        and bool((decision.get("package") or {}).get("strong"))
+        # Mirror of the audit guard: when the listing already declares
+        # "Assembly Required: Yes" the flat-pack geometry AGREES with it, so there
+        # is no buyer-facing contradiction to confirm. Fire only when the listing
+        # says "No" or omits the aspect (2026-08-10: 53 of 112 flags already said
+        # Yes). Two engines, same guard — see product_context_signals note.
+        and (current_assembly or "").strip().lower() != "yes"
+    )
+
+
+def find_pre_llm_assembly_conflict(
+    *,
+    source_title: str = "",
+    source_description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    specs: Mapping[str, Any] | None = None,
+    title: str = "",
+    description: str = "",
+) -> str | None:
+    """Return the deterministic flat-pack conflict message before any LLM call."""
+    from src.services.auto_technical_prompt import resolve_effective_listing_profile
+
+    base_profile = _store_profile_or_none()
+    eff_profile = resolve_effective_listing_profile(
+        base_profile,
+        title=title or source_title or "",
+        description=source_description or description or "",
+        attributes=attributes,
+        specs=specs,
+    )
+    if str(getattr(eff_profile, "template_style", "furniture_classic")) == "auto_technical":
+        return None
+    current_assembly = first_aspect_text(dict(attributes or {}), "Assembly Required")
+    decision = infer_assembly_decision(
+        source_title=source_title,
+        source_description=source_description,
+        attributes=attributes,
+        specs=specs,
+        current_assembly=current_assembly,
+    )
+    if _is_assembly_package_conflict(decision, current_assembly):
+        return (
+            "package geometry suggests a flat-pack product but source/listing "
+            "copy also suggests no assembly; manual confirmation required"
+        )
+    return None
+
+
 def validate_listing_quality(
     optimization: Mapping[str, Any] | None,
     *,
@@ -3997,16 +4048,7 @@ def validate_listing_quality(
         if not expected_assembly and assembly_decision.get("status") == "unknown":
             expected_assembly = _normalize_yes_no(source_facts.get("assembly_required"))
 
-        if (
-            assembly_decision.get("status") == "review"
-            and assembly_decision.get("package", {}).get("strong")
-            # Mirror of the audit guard: when the listing already declares
-            # "Assembly Required: Yes" the flat-pack geometry AGREES with it, so there
-            # is no buyer-facing contradiction to confirm. Fire only when the listing
-            # says "No" or omits the aspect (2026-08-10: 53 of 112 flags already said
-            # Yes). Two engines, same guard — see product_context_signals note.
-            and (current_assembly or "").strip().lower() != "yes"
-        ):
+        if _is_assembly_package_conflict(assembly_decision, current_assembly):
             issues.append(
                 ListingQualityIssue(
                     "assembly_package_conflict",

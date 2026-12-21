@@ -1821,6 +1821,23 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
         logger.info(f"  [AuditParity] applied: {parity['applied']}")
     publish_blockers.extend(parity["blockers"])
 
+    category_path = resolve_publish_category_path(
+        category_matcher,
+        category_id,
+        category_name=category_name,
+        title=title_context,
+        blacklist_path=os.getenv("HIGH_FEE_CATEGORY_BLACKLIST_PATH"),
+    )
+    fee_category_reason = evaluate_insertion_fee_preview(
+        category_id=category_id,
+        category_path=category_path,
+        category_name=category_name or "",
+        lookup_attempted=False,
+        blacklist_path=os.getenv("HIGH_FEE_CATEGORY_BLACKLIST_PATH"),
+    )
+    if fee_category_reason:
+        publish_blockers.append(fee_category_reason)
+
     qc_candidate = {
         "title": title,
         "description": description,
@@ -1848,6 +1865,7 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
             videos=product.get('videos', []) or [],
             category_matcher=category_matcher,
             fact_sheet_conn=fs_conn,
+            skip_fact_sheet=bool(publish_blockers),
         )
     finally:
         if fs_conn is not None:
@@ -1855,23 +1873,6 @@ def publish_single_product(product: dict, dry_run: bool = False) -> dict:
     publish_blockers.extend(qc_result["blockers"])
     source_fingerprint = qc_result["source_fingerprint"]
     candidate_fingerprint = qc_result["candidate_fingerprint"]
-
-    category_path = resolve_publish_category_path(
-        category_matcher,
-        category_id,
-        category_name=category_name,
-        title=title_context,
-        blacklist_path=os.getenv("HIGH_FEE_CATEGORY_BLACKLIST_PATH"),
-    )
-    fee_category_reason = evaluate_insertion_fee_preview(
-        category_id=category_id,
-        category_path=category_path,
-        category_name=category_name or "",
-        lookup_attempted=False,
-        blacklist_path=os.getenv("HIGH_FEE_CATEGORY_BLACKLIST_PATH"),
-    )
-    if fee_category_reason:
-        publish_blockers.append(fee_category_reason)
 
     publish_blockers = list(dict.fromkeys(publish_blockers))
     if not publish_blockers and not pre_verdict.ok:

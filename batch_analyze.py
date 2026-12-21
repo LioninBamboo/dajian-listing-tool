@@ -26,6 +26,7 @@ from src.utils.copy_skip_gate import (
 )
 from src.utils.listing_quality_gate import (
     blocking_issue_messages,
+    find_pre_llm_assembly_conflict,
     normalize_generated_listing,
     validate_listing_quality,
 )
@@ -184,6 +185,15 @@ def main(argv=None):
                 print(f"  ⏭ copy_skip {','.join(local_skip.reasons)} (no LLM)\n")
                 continue
 
+            pre_conflict = find_pre_llm_assembly_conflict(
+                source_title=product.title or "",
+                source_description=product.description or "",
+                attributes=attributes,
+                specs=specs,
+            )
+            if pre_conflict:
+                raise ValueError(f"Pre-LLM quality gate failed: {pre_conflict}")
+
             market_intel = None
             try:
                 market_intel = qwen.fetch_market_intelligence(product.title)
@@ -218,7 +228,7 @@ def main(argv=None):
             # 2. AI 优化 — survivors that can still near-or-SAFE publish
             opt_data = None
             previous_errors = []
-            for attempt in range(3):
+            for attempt in range(2):
                 try:
                     opt_data = optimize_product_full_with_timeout(
                         api_key=QWEN_KEY,
@@ -255,12 +265,12 @@ def main(argv=None):
                         raise ValueError("Listing quality gate failed: " + "; ".join(blockers[:8]))
                     break # Success!
                 except ValueError as ve:
-                    if attempt < 2 and "quality gate failed" in str(ve):
-                        print(f"  [Attempt {attempt+1}/3] ❌ {ve}. Retrying...")
+                    if attempt < 1 and "quality gate failed" in str(ve):
+                        print(f"  [Attempt {attempt+1}/2] ❌ {ve}. Retrying...")
                         err_str = str(ve).replace("Listing quality gate failed: ", "")
                         previous_errors = err_str.split("; ")
                     else:
-                        raise # Give up after 3 tries or if it's not a quality gate issue
+                        raise # Give up after 2 tries or if it's not a quality gate issue
             
             # 3. 保存
             product.optimization = opt_data

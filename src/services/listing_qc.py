@@ -1096,6 +1096,7 @@ def run_listing_qc(
     category_matcher: Any = None,
     fact_sheet_conn: Any = None,
     qc_profile: str | None = None,
+    skip_fact_sheet: bool = False,
 ) -> dict[str, Any]:
     """Run deterministic listing QC and the semantic FactSheet guard.
 
@@ -1156,7 +1157,16 @@ def run_listing_qc(
         [issue["message"] for issue in quality_issues if issue["severity"] != "BLOCKER"]
     )
 
-    if fact_sheet_conn is None:
+    if skip_fact_sheet or result["blockers"]:
+        # Deterministic gates already failed — avoid wasting 2 LLM calls on
+        # FactSheet extraction when the listing cannot pass anyway.
+        fact_result = {
+            "status": "skipped_blocker",
+            "violations": [],
+            "source_fingerprint": "",
+            "candidate_fingerprint": "",
+        }
+    elif fact_sheet_conn is None:
         fact_result: dict[str, Any] = {
             "status": "unavailable",
             "violations": [],
@@ -1270,7 +1280,7 @@ def run_listing_qc(
             result["blockers"].append(f"FactSheet guard error: {fact_result['error']}")
         else:
             result["blockers"].append("FactSheet guard unavailable (LLM failed or disabled)")
-    elif fact_status != "pass" and fact_status != "violations":
+    elif fact_status not in {"pass", "violations", "skipped_blocker"}:
         result["blockers"].append(f"FactSheet guard returned invalid status: {fact_status}")
     for violation in result["fact_sheet_violations"]:
         severity = str(violation.get("severity") or "UNKNOWN").upper()

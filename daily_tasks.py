@@ -297,6 +297,16 @@ def analyze_collected_products(
                     skip_reasons[product.sku] = list(local_skip.reasons)
                     continue
 
+                from src.utils.listing_quality_gate import find_pre_llm_assembly_conflict
+                pre_conflict = find_pre_llm_assembly_conflict(
+                    source_title=product.title or "",
+                    source_description=product.description or "",
+                    attributes=attributes,
+                    specs=specs,
+                )
+                if pre_conflict:
+                    raise ValueError(f"Pre-LLM quality gate failed: {pre_conflict}")
+
                 # 2. Market median (Browse cache / Terapeak) then far-above.
                 #    No median → SAFE_15_NO_MARKET, still publishable, still copy.
                 market_intel = None
