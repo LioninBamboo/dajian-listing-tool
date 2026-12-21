@@ -88,6 +88,8 @@ _SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
     # clear panels). Source often writes "PC" / "Crystal,PC" while generated
     # copy expands to "polycarbonate" - same polymer, not a material upgrade.
     frozenset({"pc", "polycarbonate", "pc (polycarbonate)", "polycarbonate (pc)"}),
+    # PVC is the ubiquitous shorthand for polyvinyl chloride (hoses, mats, panels).
+    frozenset({"pvc", "polyvinyl chloride", "pvc (polyvinyl chloride)", "polyvinyl chloride (pvc)"}),
     # eBay upholstery aspect canonicalizes microsuede → Microfiber.
     frozenset({
         "microfiber",

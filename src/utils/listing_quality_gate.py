@@ -143,7 +143,10 @@ FOLDABLE_SOURCE_EVIDENCE_PATTERNS: tuple[str, ...] = (
 _NON_FOLDABLE_COLLAPSE_RE = re.compile(
     r"\b(?:will|does|do|can)\s+not\s+collaps(?:e|es|ed|ing|ible)\b|"
     r"\bwon['’]?t\s+collaps(?:e|es|ed|ing|ible)\b|"
-    r"\bnot\s+easy\s+to\s+collaps(?:e|es|ed|ing|ible)\b",
+    r"\bnot\s+easy\s+to\s+collaps(?:e|es|ed|ing|ible)\b|"
+    r"\bno\s+collaps(?:e|es|ed|ing)\b|"
+    r"\bwithout\s+collaps(?:e|ing)\b|"
+    r"\bresist(?:s|ing)?\s+collaps(?:e|ing)\b",
     flags=re.IGNORECASE,
 )
 _FOLDED_STORED_ITEMS_RE = re.compile(
