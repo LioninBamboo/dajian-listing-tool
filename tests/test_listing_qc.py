@@ -840,3 +840,46 @@ def test_furniture_run_listing_qc_blocks_vanity_cutout_assembly_and_depth_blinds
     assert result["status"] == "blocked"
     fact_types = {v["claim_type"] for v in result["fact_sheet_violations"]}
     assert {"faucet_cutout_contradiction", "assembly_contradiction", "semantic_dimension"} <= fact_types
+
+
+def test_run_listing_qc_skips_fact_sheet_llm_when_already_blocked(monkeypatch):
+    called = {"fact": False}
+
+    def boom_fact(**kwargs):
+        called["fact"] = True
+        return _fact_sheet_result()
+
+    monkeypatch.setattr(listing_qc, "check_fact_sheet_violations", boom_fact)
+    monkeypatch.setattr(
+        listing_qc,
+        "validate_listing_quality",
+        lambda *args, **kwargs: [
+            ListingQualityIssue("category_mismatch", "bad category", field="categoryId")
+        ],
+    )
+    res_local = listing_qc.run_listing_qc(
+        sku="SKU-LOCAL-BLOCK",
+        candidate=_candidate(),
+        source_title="Table",
+        source_description="Table",
+        fact_sheet_conn=sqlite3.connect(":memory:"),
+        qc_profile="furniture",
+    )
+    assert called["fact"] is False
+    assert res_local["fact_sheet_status"] == "skipped_blocker"
+    assert res_local["status"] == "blocked"
+
+    monkeypatch.setattr(listing_qc, "validate_listing_quality", lambda *args, **kwargs: [])
+    res_caller = listing_qc.run_listing_qc(
+        sku="SKU-CALLER-BLOCK",
+        candidate=_candidate(),
+        source_title="Table",
+        source_description="Table",
+        fact_sheet_conn=sqlite3.connect(":memory:"),
+        qc_profile="furniture",
+        skip_fact_sheet=True,
+    )
+    assert called["fact"] is False
+    assert res_caller["fact_sheet_status"] == "skipped_blocker"
+    assert res_caller["status"] == "pass"
+

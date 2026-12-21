@@ -21,8 +21,14 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from src.clients.dajian_client import DaJianClient, extract_available_inventory_quantity  # noqa: E402
 from src.services.auto_technical_prompt import resolve_effective_listing_profile  # noqa: E402
+from src.services.ebay_category_matcher import EbayCategoryMatcher  # noqa: E402
 from src.utils.category_decision import _category_index, prepublish_category_check  # noqa: E402
-from src.utils.copy_skip_gate import seller_is_blacklisted  # noqa: E402
+from src.utils.copy_skip_gate import (  # noqa: E402
+    CARGO_COST_REASONS,
+    evaluate_goods_value_cap,
+    seller_is_blacklisted,
+)
+from src.utils.listing_quality_gate import blocking_issue_messages, validate_listing_quality  # noqa: E402
 from src.utils.store_profile import get_store_profile  # noqa: E402
 
 
@@ -95,15 +101,67 @@ def _verify_and_sync_live_stock(
 
 
 _ERROR_TS_RE = re.compile(r"^\[ERROR\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})")
+_SINGLE_HIT_COOLDOWN_MARKERS = (
+    "fee_preview_unavailable",
+)
+_NON_HEALING_COOLDOWN_MARKERS = (
+    "manual confirmation required",
+    "unsourced_required_aspect:",
+    "aspect_value_not_allowed:",
+    "aspect_draft_conflicts_gate:",
+    "implausible category ",
+    "type should be ",
+    "[factsheet] ",
+    "source supports foldable/collapsible",
+)
+
+
+def _decode_json_value(raw: object, fallback: object) -> object:
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw or "{}") if isinstance(fallback, dict) else json.loads(raw or "[]")
+        except Exception:
+            return fallback
+    return raw if isinstance(raw, type(fallback)) else fallback
+
+
+def _passes_local_publish_precheck(
+    matcher: EbayCategoryMatcher,
+    *,
+    cid: str,
+    title: str,
+    source_title: str,
+    desc: str,
+    opt: dict,
+    attrs: dict,
+    specs: dict,
+    imgs: list,
+    vids: list,
+) -> bool:
+    """Zero-API deterministic preflight before burning live eBay/LLM tokens."""
+    if cid and not matcher.is_category_plausible_for_text(title, cid, desc):
+        return False
+    issues = validate_listing_quality(
+        opt,
+        source_title=source_title,
+        source_description=desc,
+        attributes=attrs,
+        specs=specs,
+        images=imgs,
+        videos=vids,
+        category_matcher=matcher,
+        listing_status="READY",
+    )
+    return not blocking_issue_messages(issues)
 
 
 def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool]:
     """Return ``(priority_tier, in_cooldown)`` from trailing publish ``[ERROR ...]`` logs.
 
     Tier 0 = clean / re-analyzed READY (0 trailing errors);
-    Tier 1 = 1 recent non-fee error (tried after clean Tier 0 items);
-    Cooldown = >=2 consecutive errors or single-hit blockers
-    (``fee_preview_unavailable`` / ``manual confirmation required``) within 72h.
+    Tier 1 = 1 recent transient error (tried after clean Tier 0 items);
+    Cooldown = >=2 consecutive errors or single-hit non-self-healing blockers
+    within 72h.
     """
     try:
         logs = json.loads(raw_logs) if isinstance(raw_logs, str) else list(raw_logs or [])
@@ -115,11 +173,15 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
     streak = 0
     latest_ts: datetime | None = None
     latest_single_cooldown = False
+    latest_long_cooldown = False
     cutoff = now_utc - timedelta(hours=72)
+    long_cutoff = now_utc - timedelta(days=14)
 
     for entry in reversed(logs):
         text = str(entry or "").strip()
         if not text.startswith("[ERROR"):
+            if text.lower().startswith("reset ready->collected for factsheet/aspect retry"):
+                continue
             break
         match = _ERROR_TS_RE.match(text)
         ts: datetime | None = None
@@ -130,14 +192,21 @@ def _classify_error_tier(raw_logs: object, now_utc: datetime) -> tuple[int, bool
                 ts = None
         if latest_ts is None:
             latest_ts = ts
-        if ts is not None and ts < cutoff:
+        if ts is not None and ts < long_cutoff:
             break
+        low_text = text.lower()
+        if any(marker in low_text for marker in _NON_HEALING_COOLDOWN_MARKERS):
+            latest_long_cooldown = True
+        if ts is not None and ts < cutoff:
+            continue
         streak += 1
-        if "fee_preview_unavailable" in text or "manual confirmation required" in text:
+        if any(marker in low_text for marker in _SINGLE_HIT_COOLDOWN_MARKERS):
             latest_single_cooldown = True
 
-    if streak == 0:
+    if streak == 0 and not latest_long_cooldown:
         return (0, False)
+    if latest_long_cooldown and (latest_ts is None or latest_ts >= long_cutoff):
+        return (2, True)
     recent = latest_ts is None or latest_ts >= cutoff
     if recent and (streak >= 2 or latest_single_cooldown):
         return (2, True)
@@ -164,7 +233,7 @@ def pick_skus(
     try:
         rows = conn.execute(
             """
-            SELECT sku, title, stock, attributes, specs, description, optimization, logs
+            SELECT sku, title, price, stock, attributes, specs, description, optimization, images, videos, logs
             FROM collected_products
             WHERE status IN ('READY', 'READY_TO_PUBLISH')
               AND COALESCE(stock, 0) >= ?
@@ -173,7 +242,7 @@ def pick_skus(
             (int(min_stock),),
         ).fetchall()
 
-        tiered_eligible: list[tuple[int, int, str, int]] = []
+        tiered_eligible: list[tuple] = []
         for idx, row in enumerate(rows):
             sku = str(row["sku"] or "").strip()
             if not sku or seller_is_blacklisted(sku):
@@ -181,14 +250,18 @@ def pick_skus(
             tier, cooled = _classify_error_tier(row["logs"], now_utc)
             if cooled and not include_cooldown:
                 continue
-            opt = json.loads(row["optimization"] or "{}") if isinstance(row["optimization"], str) else (row["optimization"] or {})
-            attrs = json.loads(row["attributes"] or "{}") if isinstance(row["attributes"], str) else (row["attributes"] or {})
-            specs = json.loads(row["specs"] or "{}") if isinstance(row["specs"], str) else (row["specs"] or {})
+            opt = _decode_json_value(row["optimization"], {})
+            attrs = _decode_json_value(row["attributes"], {})
+            specs = _decode_json_value(row["specs"], {})
+            cap_reasons, _ = evaluate_goods_value_cap(row["price"], specs=specs, attributes=attrs)
+            if any(reason in CARGO_COST_REASONS for reason in cap_reasons):
+                continue
             cid = str(opt.get("categoryId") or "").strip()
             cname = str(opt.get("categoryName") or "").strip()
             if not cid or cid in blacklist_ids:
                 continue
-            title = opt.get("title") or row["title"] or ""
+            source_title = row["title"] or ""
+            title = opt.get("title") or source_title
             desc = row["description"] or ""
             verdict = prepublish_category_check(
                 sku=sku,
@@ -197,7 +270,7 @@ def pick_skus(
                 title=title,
                 attributes=attrs,
                 description=desc,
-                store="Main",
+                store=base_profile,
                 index=flat,
             )
             if not verdict.ok:
@@ -215,11 +288,35 @@ def pick_skus(
                     continue
                 if mode == "furniture" and is_tool:
                     continue
-            tiered_eligible.append((tier, idx, sku, int(row["stock"] or 0)))
+            imgs = _decode_json_value(row["images"], [])
+            vids = _decode_json_value(row["videos"], [])
+            tiered_eligible.append(
+                (tier, idx, sku, int(row["stock"] or 0), cid, title, source_title, desc, opt, attrs, specs, imgs, vids)
+            )
 
         tiered_eligible.sort(key=lambda item: (item[0], item[1]))
-        eligible = [(sku, stock) for _tier, _idx, sku, stock in tiered_eligible]
         target = max(1, int(limit))
+        precheck_cap = max(target * 3, 20) if check_live_stock else target
+        matcher = EbayCategoryMatcher.__new__(EbayCategoryMatcher)
+        matcher._path_cache = {}
+        eligible: list[tuple[str, int]] = []
+        for _tier, _idx, sku, stock, cid, title, source_title, desc, opt, attrs, specs, imgs, vids in tiered_eligible:
+            if not _passes_local_publish_precheck(
+                matcher,
+                cid=cid,
+                title=title,
+                source_title=source_title,
+                desc=desc,
+                opt=opt,
+                attrs=attrs,
+                specs=specs,
+                imgs=imgs,
+                vids=vids,
+            ):
+                continue
+            eligible.append((sku, stock))
+            if len(eligible) >= precheck_cap:
+                break
         if check_live_stock:
             return _verify_and_sync_live_stock(conn, eligible, limit=target, min_stock=int(min_stock))
         return [sku for sku, _ in eligible[:target]]
