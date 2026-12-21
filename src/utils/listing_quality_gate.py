@@ -1715,6 +1715,7 @@ def classify_listing_profile(
     if primary == "dresser":
         # Do not guess a dresser leaf; a wrong remap is worse than no remap.
         return ListingProfile(kind="unknown")
+    is_end_of_bed = _has_marker(title_text, "end of bed", "bed bench")
     if primary == "storage_ottoman":
         leaf, leaf_name = _ottoman_bench_leaf(category_id, "20490", "Ottomans, Footstools & Poufs")
         return ListingProfile(
@@ -1723,7 +1724,7 @@ def classify_listing_profile(
             category_name=leaf_name,
             type_value="Storage Ottoman",
             set_includes="Ottoman",
-            room="Living Room",
+            room=None if is_end_of_bed else "Living Room",
             remove_aspects=frozenset({"Top Material", "Tabletop Material"}),
         )
     if primary in {"ottoman_bench", "ottoman"}:
@@ -1734,7 +1735,7 @@ def classify_listing_profile(
             category_name=leaf_name,
             type_value="Ottoman",
             set_includes="Ottoman",
-            room="Living Room",
+            room=None if is_end_of_bed else "Living Room",
             remove_aspects=frozenset({"Top Material", "Tabletop Material"}),
         )
     if primary == "daybed":
@@ -2024,7 +2025,9 @@ def classify_listing_profile(
             category_name="Desks & Tables",
         )
 
-    if _has_marker(title_text, *bed_markers, *bed_stack_markers):
+    if _has_marker(title_text, *bed_markers, *bed_stack_markers) and not _has_marker(
+        title_text, "garden bed", "raised bed", "planter bed", "flower bed"
+    ):
         return ListingProfile(
             kind="bed",
             category_id="175758",

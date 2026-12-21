@@ -54,6 +54,56 @@ def _index_parent_ids(index) -> set:
     return parents
 
 
+_NON_SOFA_PET_ACCESSORY_MARKERS = (
+    "dog bed",
+    "cat bed",
+    "pet bed",
+    "dog ramp",
+    "dog stairs",
+    "pet ramp",
+    "pet stairs",
+    "cat tree",
+    "cat tower",
+    "cat condo",
+    "catio",
+    "scratching post",
+    "cat scratch",
+    "scratching pad",
+    "sofa protector",
+    "couch cover",
+    "sofa cover",
+)
+
+_NON_DESK_TABLETOP_RE = re.compile(
+    r"\b(?:tabletop\s+(?:decor|decoration|planter|pot|vase|fountain|statue|figurine|"
+    r"lamp|lantern|fire\s+pit|fireplace|grill|centerpiece|tree|ornament)"
+    r"|planter|flower\s+pot|plant\s+pot|vase|statue|sculpture|figurine|fountain)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_sofa_reference_phrases(text: str) -> str:
+    """Remove companion/destination sofa phrases (e.g. 'for Bed & Couch', 'for Couch')."""
+    return re.sub(
+        r"\b(?:beside|next\s+to|by|near|behind)\s+(?:the\s+|a\s+)?(?:couch|sofa)\b"
+        r"|\b(?:sofa|couch)\s+side\b"
+        r"|\bfor\s+(?:the\s+|a\s+)?(?:(?:bed|chair)\s*(?:&|and|or)\s*)?(?:couch|sofa)\b",
+        " ",
+        text or "",
+        flags=re.IGNORECASE,
+    )
+
+
+def _tabletop_signals_desk(text: str) -> bool:
+    """Return True only when 'tabletop' is a desk/worktop, not decor or a planter."""
+    low = (text or "").lower()
+    if "tabletop" not in low:
+        return False
+    if _NON_DESK_TABLETOP_RE.search(low) and not re.search(r"\bdesk\b", low):
+        return False
+    return True
+
+
 class EbayCategoryMatcher:
     """Automatic category and item specifics matching"""
     
@@ -152,12 +202,14 @@ class EbayCategoryMatcher:
             or re.search(r"\b(?:sofa|couch)\s+side\b", title_lower) is not None
         )
         primary_noun = primary_product_noun(title_lower)
+        sofa_ref_clean_title = _strip_sofa_reference_phrases(title_lower)
         has_sofa = (
             not has_sofa_accessory_table
+            and not any(marker in title_lower for marker in _NON_SOFA_PET_ACCESSORY_MARKERS)
             and primary_noun not in {"storage_ottoman", "ottoman_bench", "ottoman", "workbench"}
             and (
                 any(
-                    has_phrase(title_lower, kw)
+                    has_phrase(sofa_ref_clean_title, kw)
                     for kw in (
                         "sectional sofa",
                         "l-shaped sectional",
@@ -169,7 +221,7 @@ class EbayCategoryMatcher:
                     )
                 )
                 or (
-                    re.search(r"\b(?:sofa|couch)\b", title_lower) is not None
+                    re.search(r"\b(?:sofa|couch)\b", sofa_ref_clean_title) is not None
                     and not has_any_phrase(
                         title_lower,
                         ("storage ottoman", "ottoman bench", "storage bench"),
@@ -748,6 +800,12 @@ class EbayCategoryMatcher:
 
         if has_bean_bag and cid != "48319":
             return "48319", "Bean Bags & Inflatables"
+
+        if (
+            any(kw in title_lower for kw in ("cat tree", "cat tower", "cat condo", "catio", "scratching post", "cat scratch"))
+            and cid != "20740"
+        ):
+            return "20740", "Furniture & Scratchers"
 
         if has_explicit_table and not has_sofa and not has_patio_furniture_set and cid == "38208":
             if has_outdoor_table:
@@ -1398,14 +1456,13 @@ class EbayCategoryMatcher:
         ):
             return cid == "175758"
 
+        sofa_plaus_title = _strip_sofa_reference_phrases(title_lower)
         if (
-            any(marker in title_lower for marker in sofa_markers)
+            any(marker in sofa_plaus_title for marker in sofa_markers)
             and not any(marker in title_lower for marker in patio_furniture_set_markers)
             and not any(marker in title_lower for marker in bean_bag_markers)
             and not any(marker in title_lower for marker in bunk_bed_markers + bed_frame_markers)
-            and not any(
-                marker in title_lower for marker in ("dog bed", "cat bed", "pet bed")
-            )
+            and not any(marker in title_lower for marker in _NON_SOFA_PET_ACCESSORY_MARKERS)
         ):
             if cid not in sofa_categories:
                 return False
@@ -1487,7 +1544,10 @@ class EbayCategoryMatcher:
                 return False
 
         has_ottoman_title = any(marker in title_lower for marker in ottoman_markers + ("ottoman", "footstool", "pouf")) and not any(
-            marker in title_lower for marker in sofa_markers + ("armchair", "accent chair", "reading chair", "club chair", "chaise lounge", "recliner", "manual reclining", "reclining footrest")
+            marker in title_lower
+            for marker in sofa_markers
+            + _NON_SOFA_PET_ACCESSORY_MARKERS
+            + ("armchair", "accent chair", "reading chair", "club chair", "chaise lounge", "recliner", "manual reclining", "reclining footrest")
         )
         if has_ottoman_title:
             return cid in ottoman_categories
@@ -1766,12 +1826,20 @@ class EbayCategoryMatcher:
             if cid not in {"79682", "79684"}:
                 return False
 
-        if any(kw in title_lower for kw in (
-            "computer desk", "writing desk", "executive desk", "standing desk", "desktop", "tabletop",
-            "l-shaped desk", "l shaped desk", "corner desk",
-        )) and "dining table" not in title_lower and not any(kw in title_lower for kw in outdoor_shelter_markers):
+        if (
+            any(
+                kw in title_lower
+                for kw in (
+                    "computer desk", "writing desk", "executive desk", "standing desk", "desktop",
+                    "l-shaped desk", "l shaped desk", "corner desk",
+                )
+            )
+            or _tabletop_signals_desk(title_lower)
+        ) and "dining table" not in title_lower and not any(kw in title_lower for kw in outdoor_shelter_markers):
             if cid not in desk_categories:
                 return False
+        elif cid in desk_categories and _NON_DESK_TABLETOP_RE.search(title_lower) and not re.search(r"\bdesk\b", title_lower):
+            return False
 
         if any(kw in title_lower for kw in (
             "coffee table", "cocktail table", "nesting table", "pub table", "bar table",
@@ -1818,12 +1886,7 @@ class EbayCategoryMatcher:
                 'tent', 'cat', 'dog', 'pet', 'desk', 'tabletop',
             ]
             if any(kw in title_lower for kw in non_sofa_keywords):
-                sofa_check_text = re.sub(
-                    r"\b(?:beside|next\s+to|by|near|behind)\s+(?:the\s+|a\s+)?(?:couch|sofa)\b"
-                    r"|\b(?:sofa|couch)\s+side\b",
-                    " ",
-                    title_lower,
-                )
+                sofa_check_text = _strip_sofa_reference_phrases(title_lower)
                 sofa_keywords = ['sofa', 'couch', 'loveseat', 'futon', 'recliner', 'sectional']
                 if not any(sk in sofa_check_text for sk in sofa_keywords):
                     return False
@@ -1972,7 +2035,7 @@ class EbayCategoryMatcher:
             (["cat litter", "litter box", "litter box enclosure", "cat enclosure"], "100411", "Litter Boxes"),
             (["cat swing bed", "cat hammock", "hanging cat bed"], "149074", "Beds, Hammocks & Nesters"),
             (["cat bed"], "66762", "Beds"),
-            (["scratching post", "cat scratch"], "20740", "Furniture & Scratchers"),
+            (["scratching post", "cat scratch", "cat scratcher", "cat scratchers"], "20740", "Furniture & Scratchers"),
             (["cat cabinet", "cat retreat", "cat hideaway", "cat house"], "20740", "Furniture & Scratchers"),
             
             # Chicken/Poultry
@@ -2256,6 +2319,8 @@ class EbayCategoryMatcher:
 
         def _keyword_allowed(text: str, keyword: str) -> bool:
             keyword = (keyword or "").strip().lower()
+            if keyword == "tabletop" and not _tabletop_signals_desk(text):
+                return False
             if keyword in _crossbar_kws:
                 if _jack_ctx.search(text or ""):
                     return False

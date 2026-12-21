@@ -11,6 +11,7 @@ from src.services.auto_technical_prompt import (
     build_auto_technical_user_prompt,
     detect_auto_mode,
     finalize_auto_technical_listing,
+    is_tool_product,
 )
 from src.utils.store_profile import StoreProfile
 
@@ -351,3 +352,12 @@ class TestMainStoreToolTheme:
         assert "Assembly Required" not in d
         assert "Assembly Required" not in norm["aspects"]
         assert len(d) < 4000
+
+
+def test_transmission_jack_detected_as_tool_product():
+    title = (
+        "1100 lbs High Lift Transmission Jack, Hydraulic Telescopic Transmission Jack "
+        "with Foot Pedal, Heavy Duty Transmission Stand with Swivel Caster Wheels"
+    )
+    assert is_tool_product(title) is True
+    assert detect_auto_mode(title) == AUTO_MODE_TOOL

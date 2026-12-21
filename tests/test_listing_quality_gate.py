@@ -2823,3 +2823,22 @@ def test_without_any_assembly_tools_is_not_a_no_assembly_cue():
     assert infer_source_assembly_required(
         {}, {}, "Easy assembly that you can finish without any assembly tools."
     ) == "Yes"
+
+
+def test_raised_garden_bed_and_end_of_bed_bench_room_profiles():
+    from src.utils.listing_quality_gate import classify_listing_profile
+
+    garden_bed = classify_listing_profile(
+        title="Large 6ft x 3ft Galvanized Metal Raised Garden Bed Frame Kit - Heavy-Duty",
+        category_id="20518",
+        source_title="6x3x2ft 2pcs Large Raised Garden Bed Kit, Grey Rectangular Galvanized Metal",
+    )
+    assert garden_bed.kind != "bed"
+    assert garden_bed.room != "Bedroom"
+
+    end_of_bed = classify_listing_profile(
+        title="Upholstered Faux Leather Bed Bench Ottoman 63 Inch with Tufted Seat Brown",
+        category_id="262980",
+        source_title="63'' W Upholstered Faux Leather Accent End of Bed Bench Ottoman",
+    )
+    assert end_of_bed.room is None
