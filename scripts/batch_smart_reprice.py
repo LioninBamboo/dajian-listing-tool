@@ -1386,6 +1386,11 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     products = get_published_products()
     log.info(f"Loaded {len(products)} PUBLISHED products with cost data")
     manual_hold = load_manual_hold_skus()
+    from src.utils.price_experiment import active_price_experiment_skus
+    experiment_pins = active_price_experiment_skus()
+    if experiment_pins:
+        manual_hold = manual_hold | {normalize_sku(s) or s for s in experiment_pins}
+        log.info(f"Price-experiment pins: {len(experiment_pins)} SKU(s) held")
     manual_held_skus: list[str] = []
     if manual_hold:
         kept = []
