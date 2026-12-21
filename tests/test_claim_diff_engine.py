@@ -60,6 +60,19 @@ def test_detects_wood_species_hallucination():
     violations = detect_claim_violations(source, "Acacia wood table", "Made of acacia", {})
     assert any(v.claim_text == "Acacia Wood" for v in violations)
 
+def test_spaced_rubber_wood_source_grounds_rubberwood_claim():
+    # N710P293309K: source "MDF+Solid Wood(Poplar+ Rubber Wood)", copy "Rubberwood".
+    source = build_source_constraints(
+        {"Main Material": "Ceramic,Solid Wood+MDF"}, {},
+        "Cabinet: MDF+Solid Wood(Poplar+ Rubber Wood)/ Handle (iron)", "24 Inch Vanity",
+    )
+    violations = detect_claim_violations(source, "Rubberwood vanity", "Solid rubberwood frame", {})
+    assert not any(v.claim_type == "unsupported_wood_species" for v in violations)
+
+    bare = build_source_constraints({"Main Material": "Foam,Linen,MDF"}, {}, "Linen bench.", "Bench")
+    violations = detect_claim_violations(bare, "Rubberwood bench", "Rubber wood legs", {})
+    assert [v.claim_text for v in violations if v.claim_type == "unsupported_wood_species"] == ["Rubberwood"]
+
 def test_detects_reclining_hallucination():
     source = build_source_constraints({}, {}, "Comfortable sofa.", "Sofa")
     violations = detect_claim_violations(source, "Reclining sofa", "Reclines easily", {})
