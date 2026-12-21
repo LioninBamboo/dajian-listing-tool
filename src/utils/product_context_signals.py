@@ -855,7 +855,14 @@ def compound_product_family(text: str) -> str | None:
         return "sofa"
     if _CHAIR_AND_OTTOMAN_SET_RE.search(hay):
         return "armchair"
-    if _LOFT_DESK_RE.search(hay) or has_any_phrase(hay, ("bunk bed", "loft bed", "platform bed", "bed frame")):
+    if (
+        _LOFT_DESK_RE.search(hay)
+        or has_any_phrase(hay, ("bunk bed", "loft bed", "platform bed", "bed frame"))
+    ) and not re.search(
+        r"\b(?:raised\s+(?:garden|planter|flower|metal|wood)\s+beds?|garden\s+beds?|planter\s+beds?|flower\s+beds?)\b",
+        hay,
+        re.IGNORECASE,
+    ):
         return "bed"
     if has_any_phrase(
         hay,
