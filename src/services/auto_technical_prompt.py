@@ -47,7 +47,7 @@ TOOL_THEME_PALETTE: Dict[str, str] = {
 # Garage / workshop TOOL signals. Specific multi-word tool nouns come first so
 # items like "router table" or "mechanic stool" beat generic furniture exclusions.
 _TOOL_SIGNALS = (
-    "floor jack", "hydraulic jack", "bottle jack", "scissor jack", "farm jack", "jack stand",
+    "floor jack", "transmission jack", "hydraulic jack", "bottle jack", "scissor jack", "farm jack", "jack stand",
     "impact wrench", "impact driver", "torque wrench", "socket set", "socket wrench",
     "ratchet", "breaker bar", "wrench set", "spanner", "pliers", "screwdriver set",
     "drill", "grinder", "belt sander", "disc sander", "polisher", "pressure washer", "air compressor",

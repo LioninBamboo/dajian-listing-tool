@@ -503,3 +503,34 @@ def test_get_category_aspects_keeps_cardinality_and_full_allowed_values(monkeypa
     assert aspect["cardinality"] == "MULTI"
     assert len(aspect["allowed_values"]) == 60
     assert aspect["allowed_values"][59] == "Value-59"
+
+
+def test_planter_ramp_and_cat_scratcher_category_conflicts():
+    matcher = EbayCategoryMatcher.__new__(EbayCategoryMatcher)
+    matcher._path_cache = {}
+
+    planter = (
+        "15'' tall Strawberry Shaped Planter Pot, Cute Fruit Decorative Flower Vase, "
+        "Weather Resistant Outdoor Garden Planter for Patio Porch Yard Lawn Entryway Home Tabletop Decor"
+    )
+    assert matcher._fallback_category(planter, "") == ("20518", "Baskets, Pots, Window Boxes & Saucers")
+    assert matcher.is_category_plausible_for_text(planter, "20518", "Baskets, Pots, Window Boxes & Saucers") is True
+    assert matcher.is_category_plausible_for_text(planter, "88057", "Desks") is False
+    assert matcher._fallback_category("Solid Bamboo Replacement Tabletop 55 x 28", "") == ("88057", "Desks")
+
+    ramp = (
+        "Dog Ramp for Bed & Couch, Dog Stairs 22.83 inches High for Large/Medium/Small Doggie, "
+        "Foldable 2 in 1 Wooden Pet Steps for Older and Injured Dogs, Split Ottoman Design, Non-Slip Surface"
+    )
+    assert matcher._fallback_category(ramp, "") == ("116389", "Ramps & Stairs")
+    assert matcher.canonicalize_category(ramp, "116389", "Ramps & Stairs") == ("116389", "Ramps & Stairs")
+    assert matcher.is_category_plausible_for_text(ramp, "116389", "Ramps & Stairs") is True
+    assert matcher.is_category_plausible_for_text(ramp, "38208", "Sofas, Armchairs & Couches") is False
+
+    scratcher = (
+        "2-in-1 Cat Scratcher Side Table for Couch, Sofa Protector End Table, "
+        "Reversible Left or Right Assembly, Natural Sisal Scratching Pad"
+    )
+    assert matcher._fallback_category(scratcher, "") == ("20740", "Furniture & Scratchers")
+    assert matcher.canonicalize_category(scratcher, "38204", "Tables") == ("20740", "Furniture & Scratchers")
+    assert matcher.is_category_plausible_for_text(scratcher, "20740", "Furniture & Scratchers") is True
