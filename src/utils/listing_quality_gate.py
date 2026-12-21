@@ -146,13 +146,36 @@ _NON_FOLDABLE_COLLAPSE_RE = re.compile(
     r"\bnot\s+easy\s+to\s+collaps(?:e|es|ed|ing|ible)\b|"
     r"\bno\s+collaps(?:e|es|ed|ing)\b|"
     r"\bwithout\s+collaps(?:e|ing)\b|"
-    r"\bresist(?:s|ing)?\s+collaps(?:e|ing)\b",
+    r"\bresist(?:s|ing)?\s+collaps(?:e|ing)\b|"
+    # Upholstery craft, not a folding product ("hand-stitched folding-edge craft").
+    r"\bfold(?:ed|ing)?[\s\-‐‑]+edges?\b|"
+    # A part of the product collapses, not the product itself
+    # ("Bookshelf with 3 Collapsible Fabric Drawers").
+    r"\b(?:(?:with|and|includes?|including)\s+(?:\d+\s+|two\s+|three\s+|four\s+|six\s+)?|"
+    r"(?:\d+|two|three|four|six)\s+)"
+    r"collapsible\s+(?:fabric\s+|cloth\s+|non[\s\-‐‑]?woven\s+|storage\s+)?"
+    r"(?:drawers?|bins?|baskets?|cubes?|boxes|organizers?)\b|"
+    # Air-bag jack listing copy ("easy-collapsing Terrain"), 2026-12-20.
+    r"\beasy[\s\-‐‑]+collapsing\s+terrain\b",
     flags=re.IGNORECASE,
 )
 _FOLDED_STORED_ITEMS_RE = re.compile(
-    r"\bfolded\s+(?:towels?|clothes|clothing|laundry|blankets?|linens?|items?)\b",
+    r"\bfolded\s+(?:towels?|clothes|clothing|laundry|blankets?|linens?|items?|"
+    r"sweaters?|shirts?|t[\s\-‐‑]?shirts?|jeans|pants|garments?|sheets?|quilts?)\b",
     flags=re.IGNORECASE,
 )
+
+# A drop leaf that folds down is a tabletop feature, not a foldable product.
+# The fold wording still grounds generated copy, but it must not force the
+# "Foldable" Features aspect, which tells buyers the whole cart folds
+# (2026-12-20: 6 kitchen islands flagged missing_foldable).
+_DROP_LEAF_RE = re.compile(r"\bdrop[\s\-‐‑]?lea(?:f|ves)\b", flags=re.IGNORECASE)
+_LEAF_PART_RE = re.compile(
+    r"\b(?:drop[\s\-‐‑]?lea(?:f|ves)|leaf|leaves|table[\s\-‐‑]?tops?|panels?|"
+    r"countertops?|worktops?|extensions?)\b|\bfold\s+it\s+back\b",
+    flags=re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。;；])\s+|\s*[•·]\s*")
 
 
 def strip_non_foldable_collapse_copy(text: str) -> str:
@@ -545,6 +568,57 @@ def source_supports_foldable(
     )
 
 
+def _has_fold_evidence(text: str) -> bool:
+    return any(
+        re.search(pattern, text, flags=re.IGNORECASE)
+        for pattern in FOLDABLE_SOURCE_EVIDENCE_PATTERNS
+    )
+
+
+def source_foldable_feature_required(
+    *,
+    source_title: str = "",
+    source_description: str = "",
+    attributes: Mapping[str, Any] | None = None,
+    specs: Mapping[str, Any] | None = None,
+) -> bool:
+    """Whether the listing must carry Features=Foldable.
+
+    Stricter than ``source_supports_foldable``: when the product has a drop
+    leaf and every fold mention is about the leaf/tabletop/panel, the source
+    still grounds fold wording in copy but does not require the aspect.
+    """
+    kwargs = dict(
+        source_title=source_title,
+        source_description=source_description,
+        attributes=attributes,
+        specs=specs,
+    )
+    if not source_supports_foldable(**kwargs):
+        return False
+    title_l = _clean_text(source_title).lower()
+    if any(kw in title_l for kw in NATURALLY_FOLDABLE_TITLE_KEYWORDS):
+        return True
+    entries = _iter_source_entries(**kwargs)
+    combined = " ".join(str(text) for _, text in entries)
+    combined = re.sub(r"<[^>]+>", " ", combined)
+    combined = re.sub(r"\s+", " ", combined)
+    combined = strip_non_foldable_collapse_copy(combined)
+    if not _DROP_LEAF_RE.search(combined):
+        return True
+    for sentence in _SENTENCE_SPLIT_RE.split(combined):
+        if _has_fold_evidence(sentence) and not _LEAF_PART_RE.search(sentence):
+            return True
+    return False
+
+
+def _feature_claim_required(claim_state: Mapping[str, Any]) -> bool:
+    """Supported claims require their Features value unless facts say otherwise."""
+    if not claim_state.get("supported"):
+        return False
+    return bool(claim_state.get("feature_required", True))
+
+
 def build_source_facts(
     *,
     source_title: str = "",
@@ -579,6 +653,12 @@ def build_source_facts(
     claims["foldable"] = {
         "supported": foldable_supported,
         "evidence": foldable_evidence if foldable_supported else [],
+        "feature_required": foldable_supported and source_foldable_feature_required(
+            source_title=source_title,
+            source_description=source_description,
+            attributes=attributes,
+            specs=specs,
+        ),
     }
     return {
         "assembly_required": infer_source_assembly_required(attributes, specs, source_description),
@@ -2896,7 +2976,7 @@ def normalize_generated_listing(
     claim_facts = opt["source_facts"].get("claims") if isinstance(opt["source_facts"], dict) else {}
     for claim_name, feature_value in SUPPORTED_FEATURE_CLAIMS.items():
         claim_state = claim_facts.get(claim_name) if isinstance(claim_facts, Mapping) else {}
-        if isinstance(claim_state, Mapping) and claim_state.get("supported"):
+        if isinstance(claim_state, Mapping) and _feature_claim_required(claim_state):
             _append_unique_aspect_value(opt["aspects"], "Features", feature_value)
     if not _specialized_template:
         # Specialized templates write their own KEY FEATURES; skip the furniture
@@ -4125,7 +4205,7 @@ def validate_listing_quality(
 
     for claim_name, feature_value in SUPPORTED_FEATURE_CLAIMS.items():
         claim_state = claim_facts.get(claim_name) if isinstance(claim_facts.get(claim_name), Mapping) else {}
-        if not claim_state.get("supported"):
+        if not _feature_claim_required(claim_state):
             continue
         feature_values = _as_list(aspects.get("Features"))
         if not any(value.lower() == feature_value.lower() for value in feature_values):
