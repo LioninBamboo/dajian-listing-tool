@@ -2865,3 +2865,92 @@ def test_no_collapse_after_long_use_is_not_foldable():
         )
         is True
     )
+
+
+# 2026-12-20: missing_foldable false positives in the full audit.
+def test_stored_garments_and_edge_craft_are_not_foldable_evidence():
+    from src.utils.listing_quality_gate import source_supports_foldable
+
+    for text in (
+        "Spacious interior for office files to folded sweaters.",
+        "Slatted basket stores folded sweaters, shoes and blankets.",
+        "Exquisite hand‑stitched folding‑edge craft sharpens the outline.",
+    ):
+        assert source_supports_foldable(source_description=text) is False, text
+
+
+def test_collapsible_drawers_do_not_make_the_shelf_foldable():
+    from src.utils.listing_quality_gate import source_supports_foldable
+
+    assert source_supports_foldable(
+        source_title="Kids Bookshelf with 3 Collapsible Fabric Drawers",
+    ) is False
+    assert source_supports_foldable(
+        source_description="3 Collapsible Fabric Drawers: Soft, durable fabric bins.",
+    ) is False
+    assert source_supports_foldable(
+        source_title="Collapsible Storage Cube Organizer",
+    ) is True
+
+
+def test_drop_leaf_fold_grounds_copy_but_does_not_require_feature():
+    from src.utils.listing_quality_gate import (
+        build_source_facts,
+        source_foldable_feature_required,
+        source_supports_foldable,
+    )
+
+    kwargs = dict(
+        source_title="Farmhouse Kitchen Island with Drop Leaf and Power Outlet",
+        source_description=(
+            "This kitchen island offers a large drop leaf, which can facilitate "
+            "effortless folding when not in use. Each folding panel is supported "
+            "by three metal hinges."
+        ),
+    )
+    assert source_supports_foldable(**kwargs) is True
+    assert source_foldable_feature_required(**kwargs) is False
+    foldable = build_source_facts(**kwargs)["claims"]["foldable"]
+    assert foldable["supported"] is True
+    assert foldable["feature_required"] is False
+
+
+def test_whole_product_fold_still_requires_feature_next_to_drop_leaf():
+    from src.utils.listing_quality_gate import source_foldable_feature_required
+
+    assert source_foldable_feature_required(
+        source_title="Folding Sewing Table with Drop Leaf",
+        source_description="The drop leaf folds down. The whole table folds flat for storage.",
+    ) is True
+    assert source_foldable_feature_required(
+        source_title="Wooden Clothes Rack",
+        source_description="Collapsible frame allows you to fold the rack flat against the wall.",
+    ) is True
+
+
+def test_quality_gate_does_not_demand_foldable_for_drop_leaf_island():
+    issues = validate_listing_quality(
+        {
+            "title": "Kitchen Island with Drop Leaf",
+            "description": "<div>Kitchen island with a drop leaf and storage.</div>",
+            "categoryId": "20488",
+            "categoryName": "Kitchen Islands & Carts",
+            "aspects": {
+                "Brand": ["AquaVerve"],
+                "Item Length": ["47 in"],
+                "Item Width": ["18 in"],
+                "Item Height": ["36 in"],
+            },
+        },
+        source_title="Kitchen Island with Drop Leaf",
+        source_description="<div>The drop leaf allows effortless folding when not in use.</div>",
+        attributes={
+            "Assembled Length (in.)": "47",
+            "Assembled Width (in.)": "18",
+            "Assembled Height (in.)": "36",
+        },
+        specs={},
+        images=["img1", "img2"],
+    )
+
+    assert not any(issue.code == "missing_supported_foldable_feature" for issue in issues)

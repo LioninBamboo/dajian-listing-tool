@@ -1859,6 +1859,10 @@ def audit_single_product(
 
     # 5. Foldable Hallucination — single arbiter (source_supports_foldable)
     from src.utils.listing_quality_gate import source_supports_foldable as _source_supports_foldable
+    from src.utils.listing_quality_gate import (
+        source_foldable_feature_required as _source_foldable_feature_required,
+        strip_non_foldable_collapse_copy as _strip_non_foldable_collapse_copy,
+    )
 
     giga_has_foldable = _source_supports_foldable(
         source_title=title,
@@ -1873,7 +1877,10 @@ def audit_single_product(
     )
     if not is_naturally_foldable:
         opt_has_foldable = bool(
-            re.search(r"\b(?:foldable|collapsible|foldaway|folding|fold)\b", opt_text)
+            re.search(
+                r"\b(?:foldable|collapsible|foldaway|folding|fold)\b",
+                _strip_non_foldable_collapse_copy(opt_text),
+            )
         ) or any(x in ["Foldable", "Collapsible"] for x in aspects.get("Features", []))
         if opt_has_foldable and not giga_has_foldable:
             issues.append({
@@ -1883,7 +1890,13 @@ def audit_single_product(
             })
             fixes["__hallucinated_foldable__"] = True
         opt_aspects_has_fold = any(x in ["Foldable", "Collapsible"] for x in aspects.get("Features", []))
-        if giga_has_foldable and not opt_aspects_has_fold:
+        giga_requires_fold_feature = giga_has_foldable and _source_foldable_feature_required(
+            source_title=title,
+            source_description=description or "",
+            attributes=attrs,
+            specs=specs,
+        )
+        if giga_requires_fold_feature and not opt_aspects_has_fold:
             issues.append({
                 "type": "missing_foldable",
                 "severity": "HIGH",
