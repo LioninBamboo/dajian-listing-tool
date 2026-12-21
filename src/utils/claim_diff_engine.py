@@ -138,6 +138,16 @@ FEATURE_SOURCE_PATTERNS: dict[str, tuple[str, ...]] = {
         r"\bzipped\b",
         r"拉链",
     ),
+    "lockable": (
+        r"\blockable\b",
+        r"\bwith\s+(?:a\s+)?lock\b",
+        r"\bw/\s*lock\b",
+        r"\block\s*(?:&|and)\s*key\b",
+        r"\bcombination\s+lock\b",
+        r"\bdrawer\s+locks?\b",
+        r"\blockable\s+wheels?\b",
+        r"带锁",
+    ),
     # 其余 feature 默认用 FEATURE_CLAIM_PATTERNS 同名正则检测 source
 }
 

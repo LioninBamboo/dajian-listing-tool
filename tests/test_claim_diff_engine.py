@@ -464,3 +464,17 @@ def test_assembly_copy_backed_by_source_no_assembly_text_is_not_flagged():
         {"Assembly Required": "Yes"},
     )
     assert [v.claim_text for v in vanity] == ["no assembly headaches"]
+
+
+def test_lockable_supported_by_w_lock_and_key_only():
+    from src.utils.claim_diff_engine import build_source_constraints, detect_claim_violations
+    from src.utils.claim_source_coverage import source_supports_claim_phrase
+
+    ok_constraints = build_source_constraints({}, {}, "", source_title="5-Drawer Rolling Tool Chest w/Lock & Key")
+    ok = detect_claim_violations(ok_constraints, "Lockable Tool Chest", "Features lockable drawers.", {})
+    assert [v.claim_text for v in ok] == []
+    assert source_supports_claim_phrase("lockable", "5-Drawer Rolling Tool Chest w/Lock & Key") is True
+
+    bad_constraints = build_source_constraints({}, {}, "", source_title="Rolling Metal Tool Chest with 6 Drawers")
+    bad = detect_claim_violations(bad_constraints, "Lockable Tool Chest", "Features lockable drawers.", {})
+    assert [v.claim_text for v in bad] == ["lockable"]
