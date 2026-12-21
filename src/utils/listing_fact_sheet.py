@@ -90,6 +90,8 @@ _SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"pc", "polycarbonate", "pc (polycarbonate)", "polycarbonate (pc)"}),
     # PVC is the ubiquitous shorthand for polyvinyl chloride (hoses, mats, panels).
     frozenset({"pvc", "polyvinyl chloride", "pvc (polyvinyl chloride)", "polyvinyl chloride (pvc)"}),
+    # GIGA writes "Rubber Wood"; copy normalises to "Rubberwood" (N710 vanities).
+    frozenset({"rubberwood", "rubber wood", "rubber-wood"}),
     # eBay upholstery aspect canonicalizes microsuede → Microfiber.
     frozenset({
         "microfiber",
