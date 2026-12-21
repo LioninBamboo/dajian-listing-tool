@@ -1147,23 +1147,11 @@ def test_daily_tasks_hallucination_retry(monkeypatch):
     )
     fact_call_count = 0
 
+    # Attempt 1 already has a deterministic blocker, so run_listing_qc skips
+    # the FactSheet LLM call; only the clean retry reaches it.
     def mock_fact_sheet(**kwargs):
         nonlocal fact_call_count
         fact_call_count += 1
-        if fact_call_count == 1:
-            return {
-                "status": "violations",
-                "violations": [
-                    {
-                        "claim_type": "semantic_material",
-                        "claim_text": "fabric",
-                        "severity": "CRITICAL",
-                        "source_evidence": "solid wood",
-                    }
-                ],
-                "source_fingerprint": "source-before",
-                "candidate_fingerprint": "candidate-before",
-            }
         return {
             "status": "pass",
             "violations": [],
@@ -1180,7 +1168,7 @@ def test_daily_tasks_hallucination_retry(monkeypatch):
     
     assert res['success'] == 1
     assert call_count == 2
-    assert fact_call_count == 2
+    assert fact_call_count == 1
     assert product.status == "READY"
     assert product.optimization["_listing_qc"]["status"] == "pass"
     assert product.optimization["_listing_qc"]["source_fingerprint"] == "source"
