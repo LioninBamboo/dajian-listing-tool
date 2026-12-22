@@ -951,8 +951,11 @@ def audit_single_product(
             if live_inventory is None:
                 live_inventory = ebay_client.get_inventory_item(sku) or {}
             live_product = (live_inventory.get("product") or {})
+            # An empty read is a transport failure (reported as
+            # live_inventory_missing), not evidence that media is gone.
+            live_media_readable = bool(live_product)
             live_image_urls = parse_image_list(live_product.get("imageUrls") or [])
-            if len(db_images) >= 2:
+            if live_media_readable and len(db_images) >= 2:
                 expected_image_count = min(len(db_images), 24)
                 live_image_count = len(live_image_urls)
                 if live_image_count < 2:
@@ -969,7 +972,12 @@ def audit_single_product(
                     fixes["__restore_images__"] = True
 
             live_video_ids = parse_image_list(live_product.get("videoIds") or [])
-            if db_videos and not live_video_ids and local_video_status != "UNSUPPORTED_SOURCE":
+            if (
+                live_media_readable
+                and db_videos
+                and not live_video_ids
+                and local_video_status != "UNSUPPORTED_SOURCE"
+            ):
                 issues.append({
                     "type": "missing_video",
                     "severity": "HIGH",
