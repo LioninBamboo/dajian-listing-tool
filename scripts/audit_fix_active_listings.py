@@ -5545,6 +5545,9 @@ def main(argv=None):
                         verify_offers,
                         expected_listing_id=current_listing_id or row["listing_id"],
                     )
+                    if not verify_inventory.get("product") or not verify_offer:
+                        # Nothing was read back, so nothing was verified.
+                        raise RuntimeError("live inventory/offer unreadable after fix")
                     verify_opt = build_live_listing_opt_snapshot(
                         source_opt,
                         inventory_item=verify_inventory,
@@ -5697,10 +5700,22 @@ def main(argv=None):
         try:
             from src.utils.audit_health import record_full_audit, summary_line
 
-            _health = record_full_audit(report)
+            _health = record_full_audit(report, report_path=report_path)
             _health["line"] = summary_line(_health)
             report["rules_health"] = _health
             print(f"🩺 {_health['line']}")
+        except Exception as e:
+            print(f"⚠️ rules health tracking failed: {e}")
+    elif report["mode"] == "fix" and report["scope"] == "source_report":
+        # A day is judged after its scheduled auto-fixes (2026-12-21).
+        try:
+            from src.utils.audit_health import record_autofix_outcome, summary_line
+
+            _health = record_autofix_outcome(report, args.source_report)
+            if _health:
+                _health["line"] = summary_line(_health)
+                report["rules_health"] = _health
+                print(f"🩺 {_health['line']}")
         except Exception as e:
             print(f"⚠️ rules health tracking failed: {e}")
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
