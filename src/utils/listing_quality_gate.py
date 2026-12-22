@@ -156,7 +156,9 @@ _NON_FOLDABLE_COLLAPSE_RE = re.compile(
     r"collapsible\s+(?:fabric\s+|cloth\s+|non[\s\-‐‑]?woven\s+|storage\s+)?"
     r"(?:drawers?|bins?|baskets?|cubes?|boxes|organizers?)\b|"
     # Air-bag jack listing copy ("easy-collapsing Terrain"), 2026-12-20.
-    r"\beasy[\s\-‐‑]+collapsing\s+terrain\b",
+    r"\beasy[\s\-‐‑]+collapsing\s+terrain\b|"
+    # A structure that fell down ("the sight of a collapsed shed"), 2026-12-21.
+    r"\bcollapsed\s+(?:sheds?|roofs?|structures?|buildings?)\b",
     flags=re.IGNORECASE,
 )
 _FOLDED_STORED_ITEMS_RE = re.compile(

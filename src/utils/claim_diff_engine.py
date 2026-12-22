@@ -119,7 +119,10 @@ FEATURE_SOURCE_PATTERNS: dict[str, tuple[str, ...]] = {
     "cushion":         (r"\bcushions?\b", r"\bcushioned\b", r"\bpillow", r"\bupholster", r"\bfoam\b", r"\bsponge\b", r"\bsofa\b", r"\bsectional\b", r"垫"),
     "water_resistant": (r"\bwater[\s-]*resistant\b", r"防水"),
     "uv_resistant":    (r"\buv[\s-]*resistant\b", r"防紫外线"),
-    "weather_resistant": (r"\bweather[\s-]*resistant\b", r"\ball[\s-]*weather\b", r"耐候"),
+    "weather_resistant": (
+        r"\bweather[\s-]*resistant\b", r"\ball[\s-]*weather\b", r"耐候",
+        r"\bbuilt\s+for\s+(?:the\s+)?weather\b",
+    ),
     "fade_resistant":  (r"\bfade[\s-]*resistant\b", r"防褪色"),
     "waterproof":      (r"\bwaterproof\b", r"\bwater\s*proof\b", r"防水"),
     # 2026-07-15: 补上误报的功能——源里有对应写法就不该判幻觉
