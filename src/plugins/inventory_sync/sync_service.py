@@ -1867,13 +1867,30 @@ class InventorySyncService:
             )
             self._incr_price_counter("small_cost_change_skipped")
 
+        cost_dropped = (
+            decision.reason == "material_cost_change"
+            and decision.new_base_cost is not None
+            and decision.baseline_base_cost is not None
+            and decision.new_base_cost < decision.baseline_base_cost
+        )
+        if decision.write and cost_dropped and is_price_experiment_pinned(sku):
+            # A cheaper cost only widens the test price's margin. The stored
+            # baseline is left alone, so the change is picked up normally once
+            # the pin expires. A cost increase still reprices.
+            self.logger.info(
+                f"  {sku}: price-experiment pin, cost drop "
+                f"${decision.baseline_base_cost:.2f} -> ${decision.new_base_cost:.2f} not repriced"
+            )
+            self._incr_price_counter("experiment_cost_drop_skipped")
+            return None
+
         if (
             decision.write
             and decision.reason == "below_floor"
             and is_price_experiment_pinned(sku)
         ):
             # Deliberately below the floor for a price experiment; a material
-            # cost change still reprices (that branch has its own reason).
+            # cost increase still reprices (that branch has its own reason).
             self.logger.info(f"  {sku}: price-experiment pin, below-floor raise skipped")
             self._incr_price_counter("experiment_floor_skipped")
             return None

@@ -78,3 +78,18 @@ def test_sync_still_reprices_pinned_sku_on_material_cost_change(monkeypatch):
     with pytest.raises(RuntimeError):  # fake write fails after being attempted
         svc._check_and_update_price("PINNED", _product(66.67), 90.0, 0.0, dry_run=False)
     assert [w[0] for w in writes] == ["PINNED"]
+
+
+def test_sync_holds_pinned_price_when_cost_drops(monkeypatch):
+    # 2026-12-21: W5123P397514 cost fell 155.06 -> 147.26 and sync moved the
+    # test price 246.99 -> 264.51.
+    monkeypatch.setattr(sync_mod, "is_price_experiment_pinned", lambda sku: sku == "PINNED")
+    writes: list = []
+    svc = _service(246.99, writes)
+    assert svc._check_and_update_price("PINNED", _product(155.06), 101.40, 45.86, dry_run=False) is None
+    assert writes == []
+    assert getattr(svc, "experiment_cost_drop_skipped", 0) == 1
+
+    with pytest.raises(RuntimeError):  # fake write fails after being attempted
+        svc._check_and_update_price("UNPINNED", _product(155.06), 101.40, 45.86, dry_run=False)
+    assert [w[0] for w in writes] == ["UNPINNED"]

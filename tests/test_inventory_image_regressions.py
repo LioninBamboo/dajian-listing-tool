@@ -1,4 +1,6 @@
 import json
+
+import pytest
 import importlib.util
 import sys
 from pathlib import Path
@@ -235,6 +237,34 @@ def test_audit_detects_single_image_collapse(monkeypatch):
 
     assert any(issue["type"] == "image_collapse" for issue in issues)
     assert fixes["__restore_images__"] is True
+
+
+@pytest.mark.parametrize(
+    "live_inventory, expected",
+    [
+        ({}, set()),  # failed read: reported as live_inventory_missing instead
+        ({"product": {"title": "Dining Table"}}, {"image_collapse", "missing_video"}),
+    ],
+)
+def test_audit_media_checks_need_a_readable_live_product(monkeypatch, live_inventory, expected):
+    monkeypatch.setattr(audit_fix_active_listings, "get_category_matcher", lambda: object())
+
+    issues, fixes = audit_fix_active_listings.audit_single_product(
+        "SKU-UNREADABLE",
+        "Dining Table",
+        "{}",
+        "{}",
+        json.dumps({"aspects": {"Brand": ["AquaVerve"]}}),
+        "<div>desc</div>",
+        ebay_client=object(),
+        live_inventory=live_inventory,
+        images_raw=json.dumps(["https://example.com/1.jpg", "https://example.com/2.jpg"]),
+        videos_raw=json.dumps(["https://example.com/demo.mp4"]),
+    )
+
+    media = {"image_collapse", "missing_video", "stale_video"}
+    assert {i["type"] for i in issues} & media == expected
+    assert ("__restore_images__" in fixes) is ("image_collapse" in expected)
 
 
 def test_active_audit_uses_shared_measurement_validation(monkeypatch):
