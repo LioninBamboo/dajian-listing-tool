@@ -4,7 +4,8 @@ A price experiment lists a SKU below the usual 10% net-margin floor on
 purpose, for a fixed window. While a pin is active:
 
 - inventory sync does not raise the price back to the floor (``below_floor``);
-  a material GIGA cost change still reprices as usual, so loss protection stays;
+- inventory sync does not reprice on a material GIGA cost drop; a material
+  cost increase still reprices as usual, so loss protection stays;
 - batch_smart_reprice skips the SKU entirely.
 
 Pins live in ``config/price_experiment_pins.json`` (local operator state)::
