@@ -28,6 +28,7 @@ from src.clients.dajian_client import (  # noqa: E402
     extract_product_video_urls,
     resolve_supplier_unit_prices,
 )
+from src.services.source_refresh import build_source_snapshot  # noqa: E402
 from src.utils.copy_skip_gate import evaluate_copy_skip, seller_is_blacklisted  # noqa: E402
 from src.utils.report_images import normalize_image_list  # noqa: E402
 from src.utils.title_sanitizer import strip_supplier_brand_prefix  # noqa: E402
@@ -56,6 +57,10 @@ def _is_grovepop_candidate(title: str, category_path: str = "", description: str
 
 
 def _build_description(detail: dict) -> str:
+    """Store the same source text the daily source refresh would store."""
+    snapshot = build_source_snapshot(detail)
+    if snapshot is not None and snapshot.description_html:
+        return snapshot.description_html
     raw = str(detail.get("description") or "").strip()
     if raw:
         return raw

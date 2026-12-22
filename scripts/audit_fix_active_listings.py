@@ -228,6 +228,11 @@ WEATHER_RESISTANCE_PATTERNS = (
     r"\bfade\s*[- ]?\s*resistant\b",
     r"\bwaterproof\b",
 )
+# Supplier wording that grounds a weather claim but is not itself listing copy
+# we would strip ("MGO BUILT FOR WEATHER, NOT BABIED").
+WEATHER_RESISTANCE_SOURCE_PATTERNS = WEATHER_RESISTANCE_PATTERNS + (
+    r"\bbuilt\s+for\s+(?:the\s+)?weather\b",
+)
 
 CUSHION_PATTERNS = (
     r"\bcushions?\b",
@@ -1845,7 +1850,7 @@ def audit_single_product(
         re.search(pat, opt_text, flags=re.IGNORECASE) for pat in WEATHER_RESISTANCE_PATTERNS
     )
     giga_has_weather_resistance = any(
-        re.search(pat, giga_text, flags=re.IGNORECASE) for pat in WEATHER_RESISTANCE_PATTERNS
+        re.search(pat, giga_text, flags=re.IGNORECASE) for pat in WEATHER_RESISTANCE_SOURCE_PATTERNS
     )
     if opt_has_weather_resistance and not giga_has_weather_resistance:
         issues.append({
