@@ -1164,6 +1164,11 @@ def compare_fact_sheets(
             feature,
             {},
         )
+        # The extraction prompt quotes "no faucet cutouts" as an example, and the
+        # model echoes it for dollies and shade sails. Real wording in the copy
+        # is still caught by the raw live-text pass below.
+        if faucet_hits and live_text is not None and not _claim_in_text(feature, live_text):
+            continue
         if faucet_hits:
             for hit in faucet_hits:
                 violations.append(
