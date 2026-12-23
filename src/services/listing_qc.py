@@ -391,6 +391,114 @@ def _colors_in_text(text: str) -> list[str]:
     return found
 
 
+# Colors that describe something other than the listed product. Every mention of
+# a color must be explained by one of these for the color to be dropped; a title
+# mention never is. 2026-12-22: 20 of the 33 false CRITICALs in the daily audit
+# were these.
+_COLOR_CLAUSE_SPLIT_RE = re.compile(r"[;!?\n|]|\.(?=\s|$)|\s[-\u2013\u2014]\s")
+_WHITE_LIGHT_RE = re.compile(
+    r"\b(?:warm|cool|soft|natural|neutral|daylight|bright)[\s-]+$", re.IGNORECASE
+)
+_LIGHT_WORD_RE = re.compile(
+    r"\b(?:lights?|lighting|lighted|led|leds|lamps?|bulbs?|illuminat\w+|glow\w*|"
+    r"colou?r\s+temperatures?|\d{4}\s*k)\b",
+    re.IGNORECASE,
+)
+_LIGHT_COLOR_ASPECT_RE = re.compile(r"^(?:light(?:ing)?\s+colou?r|colou?r\s+temperature)$", re.IGNORECASE)
+_IDENTIFIER_ASPECT_RE = re.compile(
+    r"^(?:mpn|manufacturer\s+part\s+number|model(?:\s+(?:number|no\.?))?|sku|upc|ean|gtin)$", re.IGNORECASE
+)
+_CERAMIC_SINK = r"(?:ceramic|porcelain)\s+(?:\w+\s+){0,2}(?:sinks?|basins?)"
+_CERAMIC_SINK_RE = re.compile(
+    rf"\b{_CERAMIC_SINK}\b|\bsink\s*:\s*(?:ceramic|porcelain)\b", re.IGNORECASE
+)
+_COLORED_SINK_RE = re.compile(
+    r"\b(?:" + "|".join(word for word in _COLOR_WORDS if word != "white") + r")\s+"
+    rf"(?:{_CERAMIC_SINK}|sinks?|basins?)\b",
+    re.IGNORECASE,
+)
+_PAIRING_VERB_RE = re.compile(
+    r"\bcomplement(?:s|ing)?\b|"
+    r"\b(?:pairs?|coordinates?|goes|blends?)\s+(?:\w+ly\s+|well\s+)?with\b",
+    re.IGNORECASE,
+)
+# "pairs with black metal legs" is about this product, not the buyer's room.
+_PRODUCT_PART_AFTER_RE = re.compile(
+    r"^\W*(?:[\w-]+\s+){0,2}(?:legs?|frames?|bases?|tops?|tabletops?|finish|hardware|handles?|knobs?|"
+    r"cushions?|upholstery|fabric|shelf|shelves|drawers?|doors?|seats?|body|trim|panels?|poles?|feet)\b",
+    re.IGNORECASE,
+)
+_CHARCOAL_FUEL_RE = re.compile(
+    r"\b(?:cook\w*|grill\w*|bbq|barbecue|briquettes?|fuel|smok\w+|open[\s-]fire|wood[\s-]fired|campfire)\b",
+    re.IGNORECASE,
+)
+_BROWN_WOOD_TONE_RE = re.compile(r"\b(?:walnut|espresso|chestnut|mocha|mahogany)\b", re.IGNORECASE)
+
+
+def _color_mention_is_not_the_product(color: str, clause: str, start: int, end: int, source_text: str) -> bool:
+    before, after = clause[:start], clause[end:]
+    if color == "white":
+        if _WHITE_LIGHT_RE.search(before) and _LIGHT_WORD_RE.search(clause):
+            return True
+        # A ceramic sink is white unless the supplier names another color.
+        if _CERAMIC_SINK_RE.search(source_text) and not _COLORED_SINK_RE.search(source_text):
+            if re.match(rf"\s+{_CERAMIC_SINK}\b", after, re.IGNORECASE):
+                return True
+            if re.search(r"-on-$", before, re.IGNORECASE) and re.match(r"\s+contrast\b", after, re.IGNORECASE):
+                return True
+    if color == "charcoal":
+        shade = re.match(r"[\s-]+gr[ae]y\b", after, re.IGNORECASE)
+        if shade:
+            return _color_supported("gray", source_text)
+        if (
+            _CHARCOAL_FUEL_RE.search(clause)
+            and not re.search(r"\bin\s+$", before, re.IGNORECASE)
+            and not _PRODUCT_PART_AFTER_RE.search(after)
+        ):
+            return True
+    if _PAIRING_VERB_RE.search(before) and not _PRODUCT_PART_AFTER_RE.search(after):
+        return True
+    return False
+
+
+def _unsupported_product_colors(candidate: Mapping[str, Any], source_text: str) -> list[str]:
+    """Colors the listing gives the product that the supplier source does not."""
+    aspects = candidate.get("aspects") if isinstance(candidate.get("aspects"), Mapping) else {}
+    found: list[str] = []
+
+    def _add(color: str) -> None:
+        if color not in found:
+            found.append(color)
+
+    def _unsupported(text: str) -> list[str]:
+        return [
+            color
+            for color in _colors_in_text(text)
+            if not _color_supported(color, source_text)
+            and not (color == "brown" and _BROWN_WOOD_TONE_RE.search(source_text))
+        ]
+
+    for color in _unsupported(_plain_blob(candidate.get("title"))):
+        _add(color)
+    for clause in _COLOR_CLAUSE_SPLIT_RE.split(_plain_blob(candidate.get("description"))):
+        unsupported = set(_unsupported(clause))
+        for match in _COLOR_RE.finditer(clause) if unsupported else ():
+            color = _canonical_color(match.group(1))
+            if color in unsupported and not _color_mention_is_not_the_product(
+                color, clause, match.start(), match.end(), source_text
+            ):
+                _add(color)
+    for key, value in aspects.items():
+        name = str(key or "").strip()
+        if _IDENTIFIER_ASPECT_RE.match(name):
+            continue
+        for color in _unsupported(_plain_blob({key: value})):
+            if color == "white" and _LIGHT_COLOR_ASPECT_RE.match(name):
+                continue
+            _add(color)
+    return found
+
+
 def _capacity_family(unit: str) -> str:
     lowered = str(unit or "").lower()
     if lowered in _OCCUPANCY_UNITS:
@@ -653,9 +761,7 @@ def motors_deterministic_fact_violations(
             if str(violation.get("claim_type") or "") == "semantic_material"
         )
 
-    for color in _colors_in_text(candidate_text):
-        if _color_supported(color, source_text):
-            continue
+    for color in _unsupported_product_colors(candidate, source_text):
         violations.append(
             {
                 "claim_type": "semantic_color",
