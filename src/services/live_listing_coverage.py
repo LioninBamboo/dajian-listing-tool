@@ -35,6 +35,9 @@ class LiveListing:
     # Buyer-visible available quantity from ActiveList (None = not read).
     # Excluded from equality so identity stays (item_id, sku).
     quantity_available: Optional[int] = field(default=None, compare=False)
+    # What buyers pay, and the price before a sale discount (None = not read).
+    price: Optional[float] = field(default=None, compare=False)
+    base_price: Optional[float] = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "item_id", str(self.item_id or "").strip())

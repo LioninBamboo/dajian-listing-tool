@@ -1656,6 +1656,17 @@ class SalesHealthChecker:
                 f"底价保护跳过 {skipped_floor}"
             )
 
+        from src.utils.price_experiment import is_price_experiment_pinned
+        from src.utils.reprice_hold import is_manual_price_hold
+
+        held = [
+            item['sku'] for item in to_reprice
+            if is_manual_price_hold(item['sku']) or is_price_experiment_pinned(item['sku'])
+        ]
+        if held:
+            log.info(f"人工冻结/试验价，跳过: {held}")
+            to_reprice = [item for item in to_reprice if item['sku'] not in held]
+
         if not to_reprice:
             log.info("没有需要自动修复的链接")
             return
@@ -1665,6 +1676,7 @@ class SalesHealthChecker:
         # Import reprice function
         sys.path.insert(0, str(PROJECT_ROOT / 'scripts'))
         from batch_smart_reprice import PRICE_UNCHANGED, update_ebay_price, verify_ebay_price_update
+        from src.services.live_price_check import PRICE_NOT_LIVE
         from src.services.repricing_guard import price_committed_on_ebay
 
         success = 0
@@ -1694,15 +1706,23 @@ class SalesHealthChecker:
                     landed_price,
                     expected_listing_id=item.get('listing_id'),
                 )
-                if verified:
-                    success += 1
+                if verified or verified is PRICE_NOT_LIVE:
+                    # The offer holds the new price either way, so the DB must too.
+                    if verified:
+                        success += 1
+                    else:
+                        failed += 1
+                        log.warning(
+                            f"  {sku}: offer updated to ${landed_price:.2f} "
+                            f"but buyers still see {live_price}"
+                        )
                     self.actions_taken.append({
                         'sku': sku,
                         'action': item.get('action', 'price_cut'),
                         'old_price': item['old_price'],
                         'new_price': landed_price,
                         'reason': item['reason'],
-                        'status': 'success',
+                        'status': 'success' if verified else 'not_live',
                     })
                     try:
                         conn = sqlite3.connect(str(self.db_path))

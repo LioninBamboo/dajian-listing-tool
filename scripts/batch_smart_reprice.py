@@ -48,6 +48,12 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from src.plugins.terapeak_research.research_client import TerapeakClient
 from src.utils.report_images import build_thumbnail_img_html, normalize_thumbnail_url
+from src.services.live_price_check import PRICE_NOT_LIVE, parse_buyer_price
+from src.utils.reprice_hold import (  # noqa: F401
+    MANUAL_HOLD_FILE_ENV,
+    load_manual_hold_skus,
+    manual_hold_path,
+)
 from src.utils.reprice_sales_cooldown import (
     SALES_COOLDOWN_DAYS,
     SALES_COOLDOWN_MODE,
@@ -410,7 +416,7 @@ def _build_changed_rows(results):
     """Normalize changed-price rows for downstream daily reporting."""
     changed_rows = []
     for row in results:
-        if row.get('status') != 'updated' or row.get('current_price') is None:
+        if row.get('status') not in ('updated', 'not_live') or row.get('current_price') is None:
             continue
         changed_rows.append({
             'sku': row.get('sku', ''),
@@ -741,11 +747,9 @@ def _trading_headers(token: str, call: str, site_id: str) -> dict:
     }
 
 
-def fetch_trading_item_price(oauth, listing_id: str, profile=None):
-    """Read live Trading price via GetItem."""
+def _fetch_item_body(oauth, listing_id: str, profile=None):
+    """GetItem response body for one listing, or None when it cannot be read."""
     from xml.sax.saxutils import escape as xml_escape
-
-    from src.services.motors_trading import parse_trading_item_price
 
     listing_id = str(listing_id or "").strip()
     if not listing_id:
@@ -781,7 +785,21 @@ def fetch_trading_item_price(oauth, listing_id: str, profile=None):
         log.warning(f"  {listing_id}: Trading GetItem failed (Ack={ack or 'missing'}): {detail[:160]}")
         return None
 
-    return parse_trading_item_price(body)
+    return body
+
+
+def fetch_trading_item_price(oauth, listing_id: str, profile=None):
+    """Read live Trading price via GetItem."""
+    from src.services.motors_trading import parse_trading_item_price
+
+    body = _fetch_item_body(oauth, listing_id, profile=profile)
+    return parse_trading_item_price(body) if body else None
+
+
+def fetch_buyer_price(oauth, listing_id: str, profile=None):
+    """Price on the live listing itself, for either channel. None if unreadable."""
+    body = _fetch_item_body(oauth, listing_id, profile=profile)
+    return parse_buyer_price(body) if body else None
 
 
 def update_trading_price(oauth, sku: str, new_price: float, listing_id: str, profile=None) -> bool:
@@ -888,11 +906,7 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
         350 back to the live price; each still cost an eBay write (~6 s).
     """
     # ── 守门员: 死线 + 广告自适应 (与 InventorySyncService 共用) ──
-    from src.services.repricing_guard import (
-        PriceWriteResult,
-        precheck_price,
-        reprice_write_channel,
-    )
+    from src.services.repricing_guard import precheck_price
     try:
         decision = precheck_price(
             sku=sku, new_price=new_price,
@@ -919,6 +933,17 @@ def update_ebay_price(oauth, sku: str, new_price: float, expected_listing_id: st
                 return PRICE_UNCHANGED
         except (TypeError, ValueError):
             pass
+
+    return write_listing_price(oauth, sku, new_price, expected_listing_id=expected_listing_id)
+
+
+def write_listing_price(oauth, sku: str, new_price: float, expected_listing_id: str = None):
+    """Send a price to eBay without the 10% net-margin guard.
+
+    Use ``update_ebay_price``. This is for prices the owner approved one by one
+    (``scripts/apply_competitive_prices.py``), which carries its own floor check.
+    """
+    from src.services.repricing_guard import PriceWriteResult, reprice_write_channel
 
     if reprice_write_channel(expected_listing_id) == "trading":
         if update_trading_price(oauth, sku, new_price, expected_listing_id):
@@ -1090,15 +1115,37 @@ def fetch_live_offer_price(oauth, sku: str, expected_listing_id: str = None):
 
 def verify_ebay_price_update(oauth, sku: str, expected_price: float, expected_listing_id: str = None,
                              attempts: int = 2, tolerance: float = 0.05):
-    """Verify that the live offer price matches the requested price."""
+    """Verify that buyers see the requested price.
+
+    Returns ``(True, price)`` when the live listing shows it, ``(False, price)``
+    when the write itself did not land, and ``(PRICE_NOT_LIVE, buyer_price)``
+    when the offer holds the new price but the live listing does not, or cannot
+    be read. An Inventory offer can read back a price that buyers never see.
+    """
+    from src.services.repricing_guard import reprice_write_channel
+
     live_price = None
     for attempt in range(1, attempts + 1):
         live_price = fetch_live_offer_price(oauth, sku, expected_listing_id=expected_listing_id)
         if live_price is not None and abs(live_price - expected_price) <= tolerance:
-            return True, live_price
+            break
         if attempt < attempts:
             _backoff_sleep(attempt, base=0.75, cap=2.0)
-    return False, live_price
+    else:
+        return False, live_price
+
+    if not expected_listing_id or reprice_write_channel(expected_listing_id) == "trading":
+        # Trading prices are already read from the live listing.
+        return True, live_price
+
+    buyer = None
+    for attempt in range(1, attempts + 1):
+        buyer = fetch_buyer_price(oauth, expected_listing_id)
+        if buyer is not None and buyer.matches(expected_price, tolerance):
+            return True, buyer.current
+        if attempt < attempts:
+            _backoff_sleep(attempt, base=0.75, cap=2.0)
+    return PRICE_NOT_LIVE, (buyer.current if buyer is not None else None)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1317,33 +1364,6 @@ def research_sku_market(market_client, product: dict, cache: dict) -> dict:
     return best or {'reliable': False, 'unreliable_reason': 'no_market_data'}
 
 
-MANUAL_HOLD_FILE_ENV = 'REPRICE_HOLD_FILE'
-
-
-def manual_hold_path() -> Path:
-    override = os.environ.get(MANUAL_HOLD_FILE_ENV)
-    return Path(override) if override else PROJECT_ROOT / 'config' / 'reprice_hold_skus.txt'
-
-
-def load_manual_hold_skus(path: Path | None = None) -> set[str]:
-    """SKUs an operator froze out of repricing (one per line, '#' comments).
-
-    Missing file means no holds. Held SKUs are dropped before market research,
-    so neither the full run, a resume run nor the CRO queue can move them.
-    """
-    path = path or manual_hold_path()
-    try:
-        text = path.read_text(encoding='utf-8')
-    except FileNotFoundError:
-        return set()
-    held: set[str] = set()
-    for line in text.splitlines():
-        sku = line.split('#', 1)[0].strip()
-        if sku:
-            held.add(normalize_sku(sku) or sku)
-    return held
-
-
 def _catalog_checkpoint_enabled(only_skus: set | None, from_cro_queue: bool) -> bool:
     """Resume checkpoint belongs to the full-catalog run, not scoped CRO/only_skus jobs."""
     return only_skus is None and not from_cro_queue
@@ -1364,8 +1384,12 @@ def _remaining_sku_strings(products) -> list[str]:
 def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
                       market_mode: str = None, from_cro_queue: bool = False,
                       only_skus: set | None = None,
-                      time_budget_min=None):
+                      time_budget_min=None, live_drift_loader=None):
     """主函数.
+
+    ``live_drift_loader`` returns the ``collect_price_drift`` dict. When given,
+    the report and email also list how many listings still show buyers a price
+    other than the one we last set.
 
     ``time_budget_min`` is wall-clock minutes for the whole run, including
     phase 1. Default 150; ``0`` / negative / resolved ``None`` means no
@@ -1532,6 +1556,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     price_down = 0
     errors = 0
     guard_errors = 0
+    not_live = 0
     no_market = 0
     held_low_confidence = 0
     held_recent_sale = 0
@@ -1704,8 +1729,17 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
                     expected_listing_id=p.get('listing_id'),
                 )
                 result['verified_price'] = live_price
-                if verified:
-                    result['status'] = 'updated'
+                if verified or verified is PRICE_NOT_LIVE:
+                    # The offer holds the new price either way, so the DB must too.
+                    result['status'] = 'updated' if verified else 'not_live'
+                    if not verified:
+                        not_live += 1
+                        result['error'] = (
+                            f"offer updated but buyers still see ${live_price:.2f}"
+                            if live_price is not None
+                            else "offer updated but the live listing price could not be read"
+                        )
+                        log.warning(f"  {sku}: {result['error']}")
                     result['requested_price'] = new_price
                     result['new_price'] = landed_price
                     try:
@@ -1775,9 +1809,19 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     if not dry_run:
         updated = sum(1 for r in results if r['status'] == 'updated')
         log.info(f"Successfully updated: {updated}")
+        log.info(f"Not live yet:       {not_live} (offer updated, buyers not confirmed to see it)")
         log.info(f"Errors:             {errors}")
         if guard_errors:
             log.info(f"Guard errors:       {guard_errors} (fail-closed, no eBay write)")
+
+    live_drift = None
+    if live_drift_loader is not None:
+        try:
+            live_drift = live_drift_loader()
+            _log_live_drift(live_drift)
+        except Exception as e:
+            log.warning(f"Live price check failed: {e}")
+            live_drift = {'error': str(e)}
 
     # Strategy distribution
     strategy_counts = defaultdict(int)
@@ -1851,9 +1895,12 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
             'held_low_confidence': held_low_confidence,
             'errors': errors,
             'guard_error': guard_errors,
+            'not_live': not_live,
+            'live_price_drift': len((live_drift or {}).get('drift') or []) if live_drift else None,
             'strategies': dict(strategy_counts),
             'market_sources': dict(source_counts),
         },
+        'live_price_check': _drift_report(live_drift),
         'cooldown': cooldown_meta,
         'manual_held_skus': manual_held_skus,
         'market_research': market_cache,
@@ -1891,7 +1938,7 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
                            report_path=report_path,
                            changes_csv_path=changes_csv_path,
                            changes_html_path=changes_html_path,
-                           dedupe=True)
+                           dedupe=True, live_drift=live_drift)
 
     # Mark CRO queue items done (only successfully updated SKUs)
     if from_cro_queue and not dry_run and cro_queue_skus:
@@ -1908,10 +1955,54 @@ def run_batch_reprice(dry_run: bool = True, send_email: bool = False,
     return report_payload
 
 
+def _drift_report(live_drift):
+    """JSON-safe summary of the store-wide buyer-price check."""
+    if not live_drift or live_drift.get('error'):
+        return live_drift
+    return {
+        **{k: live_drift.get(k) for k in ('published', 'checked', 'complete', 'markdown_running')},
+        'drift': [
+            {k: d.get(k) for k in ('sku', 'listing_id', 'live_price', 'target_price', 'diff', 'pct')}
+            for d in live_drift.get('drift') or []
+        ],
+    }
+
+
+def _log_live_drift(live_drift):
+    drift = live_drift.get('drift') or []
+    if not live_drift.get('complete'):
+        log.warning("Live price check: active listing list was incomplete")
+    log.info(f"Buyer price check:  {live_drift.get('checked')} read, {len(drift)} differ from the price we set")
+    if drift:
+        log.warning(
+            f"⚠️ {len(drift)} listing(s) still show buyers another price "
+            "(preview: python scripts/resync_live_prices.py)"
+        )
+    for sale in live_drift.get('markdown_running') or []:
+        log.warning(
+            f"⚠️ Markdown sale '{sale.get('name')}' runs until {sale.get('end')}: eBay can undo "
+            "price changes made before then when it ends"
+        )
+
+
+def _live_drift_html(live_drift) -> str:
+    drift = (live_drift or {}).get('drift') or []
+    if (live_drift or {}).get('error'):
+        return f"<p><b>⚠️ Buyer price check failed:</b> {html_escape(str(live_drift['error']))}</p>"
+    if not drift:
+        return ''
+    sales = ', '.join(html_escape(str(s.get('name'))) for s in live_drift.get('markdown_running') or [])
+    return (
+        f"<p><b>⚠️ {len(drift)} listing(s) still show buyers a price other than the one we set.</b>"
+        + (f" Running sale: {sales}." if sales else '')
+        + " Preview: <code>python scripts/resync_live_prices.py</code></p>"
+    )
+
+
 def _send_reprice_email(results, n_changes, n_up, n_down, n_errors,
                         n_no_market, strategies, total, report_path=None,
                         changes_csv_path=None, changes_html_path=None,
-                        dedupe: bool = False):
+                        dedupe: bool = False, live_drift=None):
     """发送重新定价报告邮件"""
     claimed = False
     try:
@@ -1935,6 +2026,7 @@ def _send_reprice_email(results, n_changes, n_up, n_down, n_errors,
 <tr><td>No Market Data</td><td>{n_no_market}</td></tr>
 <tr><td>Errors</td><td>{n_errors}</td></tr>
 </table>
+{_live_drift_html(live_drift)}
 
 <h3>Strategy Distribution</h3>
 <ul>
@@ -1951,7 +2043,7 @@ Changed SKU HTML: <code>{changes_html_path or ''}</code>
 <table border="1" cellpadding="4" style="border-collapse:collapse;width:100%;font-size:13px">
 <tr><th>Product</th><th>Old Price</th><th>New Price</th><th>Change</th><th>Margin</th><th>Strategy</th><th>Reason</th></tr>
 """
-        changed = sorted([r for r in results if r['status'] == 'updated' and r['current_price']],
+        changed = sorted([r for r in results if r['status'] in ('updated', 'not_live') and r['current_price']],
                         key=lambda x: abs(x['price_diff']), reverse=True)
         for r in changed:
             color = 'green' if r['price_diff'] > 0 else 'red'
@@ -2027,10 +2119,13 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    from src.services.live_price_check import collect_price_drift
+
     run_batch_reprice(
         dry_run=not args.apply,
         send_email=args.email,
         market_mode=args.market_mode,
         from_cro_queue=args.from_cro_queue,
         time_budget_min=args.time_budget_min,
+        live_drift_loader=collect_price_drift,
     )
