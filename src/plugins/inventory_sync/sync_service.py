@@ -33,6 +33,7 @@ from src.utils.inventory_restock_hold import (
     should_block_positive_quantity,
 )
 from src.utils.price_experiment import is_price_experiment_pinned
+from src.utils.reprice_hold import is_manual_price_hold
 from src.services.live_listing_coverage import (
     CoverageReport,
     LiveListing,
@@ -570,6 +571,7 @@ class InventorySyncService:
 
     def _reset_price_counters(self) -> None:
         self.price_writes = 0
+        self.price_not_live = 0
         self.small_cost_change_skipped = 0
         self.floor_raises = 0
 
@@ -1700,11 +1702,15 @@ class InventorySyncService:
 
     def get_live_offer_price(self, sku: str) -> Optional[float]:
         """读取当前 eBay offer 的实时售价。"""
+        return self._read_live_price(sku)[0]
+
+    def _read_live_price(self, sku: str) -> Tuple[Optional[float], bool]:
+        """(price, from_offer). ``from_offer`` means the live listing was not read."""
         from src.services.repricing_guard import reprice_write_channel
 
         listing_id = self._lookup_listing_id(sku)
         if reprice_write_channel(listing_id) == "trading":
-            return self._get_trading_price(sku, known_listing_id=listing_id)
+            return self._get_trading_price(sku, known_listing_id=listing_id), False
 
         import requests
         from src.services.ebay_auth import EbayOAuthService
@@ -1720,27 +1726,65 @@ class InventorySyncService:
         url = f"https://api.ebay.com/sell/inventory/v1/offer?sku={sku}"
         resp = requests.get(url, headers=headers, timeout=30, verify=False)
         if resp.status_code != 200:
-            return None
+            return None, True
 
         offers = resp.json().get('offers', [])
         if not offers:
-            return None
+            return None, True
 
         price_value = offers[0].get('pricingSummary', {}).get('price', {}).get('value')
         if price_value is not None:
-            return float(price_value)
-        return self._get_trading_price(sku, known_listing_id=listing_id)
+            return float(price_value), True
+        return self._get_trading_price(sku, known_listing_id=listing_id), False
+
+    def _get_buyer_price(self, sku: str):
+        """Price on the live listing itself (GetItem). None if unreadable."""
+        from src.services.live_price_check import parse_buyer_price
+
+        listing_id = self._lookup_listing_id(sku)
+        if not listing_id:
+            return None
+        try:
+            trading, site_id = self._trading_client()
+            response = trading.call(
+                "GetItem",
+                f"<ItemID>{xml_escape(str(listing_id))}</ItemID>",
+                site_id=site_id,
+            )
+        except Exception as exc:
+            self.logger.warning(f"  {sku}: 买家侧价格读取失败: {exc}")
+            return None
+        return parse_buyer_price(response)
 
     def verify_ebay_price(self, sku: str, expected_price: float, tolerance: float = 0.05) -> Tuple[bool, Optional[float]]:
-        """确认 eBay live offer 价格已经反映最新改价。"""
+        """确认买家看到的价格已经反映最新改价。
+
+        offer 已更新但 live listing 仍是旧价(或读不到)时返回
+        ``(PRICE_NOT_LIVE, 买家价)``: 假值, 但表示写入本身已成功。
+        """
+        from src.services.live_price_check import PRICE_NOT_LIVE
+
         live_price = None
+        from_offer = False
         for attempt in range(1, 3):
-            live_price = self.get_live_offer_price(sku)
+            live_price, from_offer = self._read_live_price(sku)
             if live_price is not None and abs(live_price - expected_price) <= tolerance:
-                return True, live_price
+                break
             if attempt < 2:
                 time.sleep(1.0)
-        return False, live_price
+        else:
+            return False, live_price
+        if not from_offer:
+            return True, live_price
+
+        buyer = None
+        for attempt in range(1, 3):
+            buyer = self._get_buyer_price(sku)
+            if buyer is not None and buyer.matches(expected_price, tolerance):
+                return True, buyer.current
+            if attempt < 2:
+                time.sleep(1.0)
+        return PRICE_NOT_LIVE, (buyer.current if buyer is not None else None)
     
     def check_ebay_listing_status(self, sku: str) -> str:
         """
@@ -1801,6 +1845,18 @@ class InventorySyncService:
         
         return selling_price['selling_price']
     
+    @staticmethod
+    def _loses_money(live_price, product_price, shipping_cost) -> bool:
+        """True when selling at ``live_price`` loses money at the current cost, or that is unknown."""
+        from src.services.pricing_engine import PricingEngine
+
+        try:
+            cost = PricingEngine.calculate_dajian_cost(float(product_price), float(shipping_cost or 0))
+            margin = PricingEngine.net_margin_at_price(live_price, cost['total_dajian_cost'])
+        except (TypeError, ValueError, KeyError):
+            return True
+        return margin is None or margin < 0
+
     def _resolve_listing_price(self, sku: str, product: Optional[Dict]) -> Optional[float]:
         resolved = resolve_current_listing_price(product, live_offer_price=None)
         if resolved is not None:
@@ -1895,6 +1951,17 @@ class InventorySyncService:
             self._incr_price_counter("experiment_floor_skipped")
             return None
 
+        if (
+            decision.write
+            and is_manual_price_hold(sku)
+            and not self._loses_money(live_price, current_price, shipping_cost)
+        ):
+            # The stored cost baseline is left alone, so the change is picked
+            # up normally once the hold is removed.
+            self.logger.info(f"  {sku}: manual price hold, {decision.reason} not repriced")
+            self._incr_price_counter("manual_hold_skipped")
+            return None
+
         if not decision.write:
             if not dry_run:
                 self._refresh_stored_cost_on_skip(
@@ -1909,13 +1976,20 @@ class InventorySyncService:
         new_selling_price = self.calculate_new_price(product_price, ship)
 
         if not dry_run:
+            from src.services.live_price_check import PRICE_NOT_LIVE
             from src.services.repricing_guard import price_committed_on_ebay
 
             ebay_ok = self.update_ebay_price(sku, new_selling_price)
             if ebay_ok:
                 written_price = price_committed_on_ebay(ebay_ok, new_selling_price)
                 verified, live_price = self.verify_ebay_price(sku, written_price)
-                if verified:
+                if verified is PRICE_NOT_LIVE:
+                    # The offer holds the new price, so the DB must follow it.
+                    self._incr_price_counter("price_not_live")
+                    self.logger.warning(
+                        f"  {sku}: offer 已改为 ${written_price:.2f}，但买家仍看到 {live_price}"
+                    )
+                if verified or verified is PRICE_NOT_LIVE:
                     self.update_product_cost_in_db(
                         sku, product_price, ship, written_price
                     )
@@ -2049,7 +2123,8 @@ class InventorySyncService:
         self.logger.info(
             f"price_writes={getattr(self, 'price_writes', 0)} "
             f"small_cost_change_skipped={getattr(self, 'small_cost_change_skipped', 0)} "
-            f"floor_raises={getattr(self, 'floor_raises', 0)}"
+            f"floor_raises={getattr(self, 'floor_raises', 0)} "
+            f"price_not_live={getattr(self, 'price_not_live', 0)}"
         )
         return results
     
