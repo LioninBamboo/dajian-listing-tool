@@ -236,6 +236,10 @@ def notify_promotion_created(result: dict) -> None:
 
 def rotate():
     """主函数: 检查并轮转促销"""
+    if not get_store_profile().scheduler_enable_promotion_rotate:
+        logger.info("促销轮换已关闭 (scheduler_enable_promotion_rotate=false)，不创建新促销")
+        return False
+
     from src.services.ebay_discount_service import EbayDiscountService
     
     service = EbayDiscountService()
