@@ -156,6 +156,11 @@ class StoreProfile:
     # does not need scheduler_enable_cro_promote. Default False keeps the
     # PR #49 behaviour; ads_enroll and queued promote stay on the promote flag.
     scheduler_enable_ad_restore: bool = False
+    # Automatic 5% store sale (scripts/auto_rotate_promotions.py). Default True
+    # keeps the rotation. False: the script creates no new sale; --force-new
+    # still works by hand. Each sale's end resets listing prices to what they
+    # were before it, which undid price cuts (2026-12-31).
+    scheduler_enable_promotion_rotate: bool = True
     # Opt-in eBay End / Relist / revive. Default / absent = False:
     # scripts/cro_relist_lifecycle.py --execute refuses (non-zero, no eBay).
     # --detect / --evaluate stay local-only. Flip in store_profile.local.yaml only.
@@ -393,6 +398,7 @@ _SECTION_FIELD_MAP = {
         "scheduler_enable_ads",
         "scheduler_enable_cro_promote",
         "scheduler_enable_ad_restore",
+        "scheduler_enable_promotion_rotate",
         "scheduler_enable_cro_relist",
         "scheduler_allowed_jobs",
         "scheduler_ops_daily_time",
@@ -424,6 +430,7 @@ _BOOL_FIELDS = {
     "scheduler_enable_ads",
     "scheduler_enable_cro_promote",
     "scheduler_enable_ad_restore",
+    "scheduler_enable_promotion_rotate",
     "scheduler_enable_cro_relist",
 }
 _TUPLE_FIELDS = {"banned_terms", "scheduler_allowed_jobs"}
