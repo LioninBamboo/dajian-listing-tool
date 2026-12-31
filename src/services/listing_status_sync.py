@@ -83,6 +83,18 @@ def _active_item_available_quantity(item, ns) -> int | None:
         return None
 
 
+def _active_item_price(item, ns, *paths) -> float | None:
+    """First readable positive price among ``paths``; None if unreadable."""
+    for path in paths:
+        try:
+            value = float(_item_text(item, path, ns=ns) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return None
+
+
 _OK_ACTIVE_LIST_ACKS = {"success", "warning"}
 
 
@@ -207,6 +219,12 @@ def fetch_all_active_listings(trading=None, max_pages=20) -> tuple[list[LiveList
                 item_id=item_id,
                 sku=sku,
                 quantity_available=_active_item_available_quantity(item, ns),
+                price=_active_item_price(
+                    item, ns, 'ebay:SellingStatus/ebay:CurrentPrice', 'ebay:BuyItNowPrice'
+                ),
+                base_price=_active_item_price(
+                    item, ns, 'ebay:SellingStatus/ebay:PromotionalSaleDetails/ebay:OriginalPrice'
+                ),
             ))
 
         if total_pages and page >= total_pages:
